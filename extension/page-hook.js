@@ -1,22 +1,6 @@
-// ============================================================
-// page-hook.js - Content Script (MAIN мир)
-// Перехватывает ответы страницы и извлекает номер ячейки:
-//   1) XHR  /api2/address-storage/Movement/put/v2  -> address
-//      (с дедупликацией: одна и та же ячейка подряд не печатается)
-//   2) XHR  .../MicroFFTransferApi/TransferByBarcodeArticle
-//      -> transferSuccess.cell ("Ozon Полка-88" -> "П88")
-//   3) XHR  .../MicroFFTransferApi/TransferPackingArticle
-//      -> success.cell ("Ozon Полка-57" -> "П57")
-//      (для переупакованных позиций: cell приходит только здесь)
-//
-// Для полочных эндпоинтов дубли НЕ подавляются — печатаем всё.
-// ============================================================
-
 (function() {
-  // ---- Отправка номера ячейки в content.js ----
-  // allowDuplicate=false -> background может пропустить повтор подряд
-  // allowDuplicate=true  -> печатаем всегда
   function sendCell(cellNumber, allowDuplicate) {
+    if (!cellNumber) return;
     window.postMessage({
       source: "StickerPrint",
       type: "PRINT_CELL",
@@ -25,22 +9,60 @@
     }, "*");
   }
 
-  // ---- "Ozon Полка-88" -> "П88" (если это не полка — null) ----
   function shelfToCell(raw) {
     if (typeof raw !== "string") return null;
     const m = raw.match(/Полка\s*[-\u2010-\u2015\u2212]?\s*(\d+)/i);
     return m ? "П" + m[1] : null;
   }
 
-  // ============================================================
-  // XHR: перехват ответов
-  //    - Movement/put/v2               -> address
-  //    - TransferByBarcodeArticle      -> transferSuccess.cell (Полка-N -> ПN)
-  //    - TransferPackingArticle        -> success.cell         (Полка-N -> ПN)
-  // ============================================================
-  const originalSend = XMLHttpRequest.prototype.send;
+  function handleResponse(url, data) {
+    if (!data) return;
 
-  // Достаём тело ответа как объект (учитываем responseType "json")
+    // 1. Приемка (обновленная структура ответа)
+    if (url.includes("/p-api/inbound/ReceiveByScan")) {
+      const articles = data.article && data.article.articles;
+      if (Array.isArray(articles) && articles.length > 0) {
+        const address = articles[0].article && articles[0].article.position && articles[0].article.position.address;
+        if (address) {
+          sendCell(address, false);
+        }
+      }
+      return;
+    }
+
+    // 2. Размещение на Озон-полку (как есть)
+    if (url.includes("/MicroFFTransferApi/TransferByBarcodeArticle")) {
+      const cell = shelfToCell(data.transferSuccess && data.transferSuccess.cell);
+      if (cell) sendCell(cell, true);
+      return;
+    }
+
+    // 3. Размещение на Озон-полку (переупакованные)
+    if (url.includes("/p-api/wms-selector/MicroFFTransferApi/TransferPackingArticle")) {
+      const cell = shelfToCell(data.success && data.success.cell);
+      if (cell) sendCell(cell, true);
+    }
+  }
+
+  // Перехват fetch
+  const originalFetch = window.fetch;
+  window.fetch = async function(...args) {
+    const response = await originalFetch.apply(this, args);
+    try {
+      const url = typeof args[0] === "string" ? args[0] : (args[0] && args[0].url) || "";
+      if (
+        url.includes("/p-api/inbound/ReceiveByScan") ||
+        url.includes("/MicroFFTransferApi/TransferByBarcodeArticle") ||
+        url.includes("/p-api/wms-selector/MicroFFTransferApi/TransferPackingArticle")
+      ) {
+        response.clone().json().then(data => handleResponse(url, data)).catch(() => {});
+      }
+    } catch (e) {}
+    return response;
+  };
+
+  // Перехват XHR
+  const originalSend = XMLHttpRequest.prototype.send;
   function readJson(xhr) {
     if (xhr.responseType === "json") return xhr.response;
     if (xhr.responseType === "" || xhr.responseType === "text") {
@@ -52,37 +74,9 @@
   XMLHttpRequest.prototype.send = function(...args) {
     this.addEventListener("load", function() {
       try {
-        const url = this.responseURL || "";
-
-        // Размещение: адрес ячейки (с дедупликацией)
-        if (url.includes("/api2/address-storage/Movement/put/v2")) {
-          const data = readJson(this);
-          if (!data || !data.articlePositions || !data.articlePositions.length) return;
-          sendCell(data.articlePositions[0].address, false);
-          return;
-        }
-
-        // Размещение на Озон-полку (как есть): "Ozon Полка-88" -> "П88"
-        // Печатаем всегда, без подавления дублей.
-        if (url.includes("/MicroFFTransferApi/TransferByBarcodeArticle")) {
-          const data = readJson(this);
-          const cell = shelfToCell(data && data.transferSuccess && data.transferSuccess.cell);
-          if (cell) sendCell(cell, true);
-          return;
-        }
-
-        // Размещение на Озон-полку (переупакованные): тоже "Ozon Полка-57" -> "П57"
-        // Печатаем всегда, без подавления дублей.
-        if (url.includes("/p-api/wms-selector/MicroFFTransferApi/TransferPackingArticle")) {
-          const data = readJson(this);
-          const cell = shelfToCell(data && data.success && data.success.cell);
-          if (cell) sendCell(cell, true);
-        }
-      } catch (e) {
-        // Игнорируем ошибки парсинга
-      }
+        handleResponse(this.responseURL || "", readJson(this));
+      } catch (e) {}
     });
-
     return originalSend.apply(this, args);
   };
 })();
