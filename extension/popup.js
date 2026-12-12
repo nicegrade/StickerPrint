@@ -1,31 +1,31 @@
-// ============================================================
-// popup.js - Логика интерфейса
-//
-// Сама печать (в том числе серийная) выполняется в background.js,
-// а popup лишь отправляет команды и отображает текущее состояние.
-// Благодаря этому печать не прерывается при закрытии popup.
-// ============================================================
-
 document.addEventListener("DOMContentLoaded", () => {
-
-  // ---- DOM элементы ----
   const input        = document.getElementById("cellInput");
   const printButton  = document.getElementById("printButton");
   const cancelButton = document.getElementById("cancelButton");
+  const serverBadge  = document.getElementById("serverBadge");
   const serverStatus = document.getElementById("serverStatus");
-  const serverDot    = document.getElementById("serverDot");
   const lastCell     = document.getElementById("lastCell");
   const statusMsg    = document.getElementById("statusMessage");
   const progressBar  = document.getElementById("progressBar");
   const progressFill = document.getElementById("progressBarFill");
 
-  let statusTimeout = null;
+  const learningCard   = document.getElementById("learningCard");
+  const candidateValue = document.getElementById("candidateValue");
+  const candidatePath  = document.getElementById("candidatePath");
+  const btnLearnYes    = document.getElementById("btnLearnYes");
+  const btnLearnNo     = document.getElementById("btnLearnNo");
+  const resetRulesBtn  = document.getElementById("resetRulesBtn");
 
-  // ---- Утилиты сообщений ----
+  let statusTimeout = null;
+  let resetConfirmTimeout = null;
+  let isConfirmingReset = false;
+  let savedRulesCount = 0;
+  let pendingData = null;
+  let candidateIndex = 0;
+
   function showStatus(message, type = "info", duration = 5000) {
     statusMsg.textContent = message;
     statusMsg.className = "status-message " + type;
-
     if (statusTimeout) clearTimeout(statusTimeout);
     if (duration > 0) {
       statusTimeout = setTimeout(() => {
@@ -41,67 +41,137 @@ document.addEventListener("DOMContentLoaded", () => {
     if (statusTimeout) clearTimeout(statusTimeout);
   }
 
-  // ---- Проверка сервера ----
+  function resetConfirmState() {
+    isConfirmingReset = false;
+    if (resetConfirmTimeout) {
+      clearTimeout(resetConfirmTimeout);
+      resetConfirmTimeout = null;
+    }
+    resetRulesBtn.classList.remove("confirming");
+    resetRulesBtn.textContent = `Сброс правил (${savedRulesCount}/3)`;
+  }
+
   async function checkServer() {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1200);
     try {
-      await fetch("http://127.0.0.1:3000/", { method: "GET", cache: "no-store" });
+      const resp = await fetch("http://127.0.0.1:3000/", {
+        method: "GET",
+        cache: "no-store",
+        signal: controller.signal
+      });
+      clearTimeout(timer);
+      if (!resp.ok) throw new Error("bad status");
       serverStatus.textContent = "online";
-      serverDot.className = "dot online";
+      serverBadge.className = "pill online";
+      return true;
     } catch {
+      clearTimeout(timer);
       serverStatus.textContent = "offline";
-      serverDot.className = "dot offline";
+      serverBadge.className = "pill offline";
+      return false;
     }
   }
 
-  // ---- Загрузка последней печати ----
-  function loadLastPrint() {
-    chrome.storage.local.get(["lastPrintedCell"], (result) => {
-      if (result.lastPrintedCell) {
-        lastCell.textContent = result.lastPrintedCell;
+  function loadStorageState() {
+    chrome.storage.local.get(["lastPrintedCell", "pendingLearning", "learnedRules"], (res) => {
+      if (res.lastPrintedCell) {
+        lastCell.textContent = res.lastPrintedCell;
+      }
+      savedRulesCount = Array.isArray(res.learnedRules) ? res.learnedRules.length : 0;
+      if (!isConfirmingReset) {
+        resetRulesBtn.textContent = `Сброс правил (${savedRulesCount}/3)`;
+      }
+
+      if (res.pendingLearning && Array.isArray(res.pendingLearning.candidates) && res.pendingLearning.candidates.length > 0) {
+        pendingData = res.pendingLearning;
+        candidateIndex = 0;
+        renderCandidate();
+      } else {
+        learningCard.classList.remove("active");
       }
     });
   }
 
-  // ============================================================
-  // Разбор диапазонов/списка ячеек
-  // Примеры: "105"              -> ["105"]
-  //          "100-105, 110-115" -> 100..105, 110..115
-  //          "П15-П20"          -> П15, П16, ..., П20
-  //          "А50-60"           -> А50, А51, ..., А60 (литера берётся из начала)
-  //          "П1-П3, А5, 200"   -> П1, П2, П3, А5, 200
-  // Возвращает { cells, error } — при ошибке cells пустой.
-  // ============================================================
-  const MAX_CELLS = 1000; // защита от случайного "1-999999"
+  function renderCandidate() {
+    if (!pendingData || candidateIndex >= pendingData.candidates.length) {
+      learningCard.classList.remove("active");
+      chrome.runtime.sendMessage({
+        action: "dismissLearning",
+        urlPattern: pendingData ? pendingData.urlPattern : null
+      });
+      pendingData = null;
+      showStatus("Подходящих полей больше не найдено", "warning", 4000);
+      return;
+    }
 
+    const cand = pendingData.candidates[candidateIndex];
+    learningCard.classList.add("active");
+    candidateValue.textContent = cand.value;
+    candidatePath.textContent = cand.jsonPath.join(" → ");
+  }
+
+  btnLearnYes.addEventListener("click", () => {
+    if (!pendingData || !pendingData.candidates[candidateIndex]) return;
+    const cand = pendingData.candidates[candidateIndex];
+
+    chrome.runtime.sendMessage({
+      action: "confirmLearningRule",
+      urlPattern: pendingData.urlPattern,
+      jsonPath: cand.jsonPath,
+      cellNumber: cand.value
+    }, () => {
+      learningCard.classList.remove("active");
+      pendingData = null;
+      showStatus(`✅ Правило сохранено! Печатаем: ${cand.value}`, "success", 5000);
+      loadStorageState();
+    });
+  });
+
+  btnLearnNo.addEventListener("click", () => {
+    candidateIndex++;
+    renderCandidate();
+  });
+
+  resetRulesBtn.addEventListener("click", () => {
+    if (!isConfirmingReset) {
+      isConfirmingReset = true;
+      resetRulesBtn.classList.add("confirming");
+      resetRulesBtn.textContent = "Точно удалить?";
+      resetConfirmTimeout = setTimeout(resetConfirmState, 3500);
+      return;
+    }
+
+    resetConfirmState();
+    chrome.runtime.sendMessage({ action: "resetLearnedRules" }, () => {
+      learningCard.classList.remove("active");
+      pendingData = null;
+      showStatus("🗑️ Сохранённые правила сброшены", "info", 4000);
+      loadStorageState();
+    });
+  });
+
+  const MAX_CELLS = 1000;
   function parseCellRange(text) {
     const cells = [];
-
-    // Разные виды тире (– —  −) приводим к обычному дефису
     const normalized = text.replace(/[\u2010-\u2015\u2212]/g, "-");
     const parts = normalized.split(",").map(p => p.trim()).filter(Boolean);
 
     for (const part of parts) {
-      // литера(ы) + число - [литера(ы)] + число
       const m = part.match(/^(\p{L}*)(\d+)\s*-\s*(\p{L}*)(\d+)$/u);
-
       if (m) {
         const prefixA = m[1];
         const prefixB = m[3];
-
-        // Если литера указана с обеих сторон — они должны совпадать
         if (prefixB && prefixA.toLowerCase() !== prefixB.toLowerCase()) {
           return { cells: [], error: `Разные литеры в диапазоне «${part}»` };
         }
-
-        const prefix = prefixA; // "А50-60" -> литера берётся из начала
+        const prefix = prefixA;
         const start = parseInt(m[2], 10);
         const end = parseInt(m[4], 10);
-
-        // Сохраняем ведущие нули, если они были указаны (например "П008-П012")
         const width = m[2].length;
         const useLeadingZeros = m[2].startsWith("0") && width > 1;
-
         const step = start <= end ? 1 : -1;
+
         for (let i = start; step > 0 ? i <= end : i >= end; i += step) {
           const num = useLeadingZeros ? String(i).padStart(width, "0") : String(i);
           cells.push(prefix + num);
@@ -110,20 +180,14 @@ document.addEventListener("DOMContentLoaded", () => {
           }
         }
       } else {
-        // Одиночное значение (число, литера+число или любая строка) — как есть
         cells.push(part);
       }
     }
-
     return { cells, error: null };
   }
 
-  // ============================================================
-  // Отображение состояния очереди печати (приходит из background.js)
-  // ============================================================
   function renderRangeState(state) {
     if (!state || !state.running) {
-      // Печать не идёт — обычный режим
       printButton.disabled = false;
       printButton.textContent = "Напечатать";
       cancelButton.style.display = "none";
@@ -133,7 +197,6 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
 
-    // Печать выполняется — блокируем ввод, показываем прогресс
     printButton.disabled = true;
     printButton.textContent = `⏳ ${state.processedCount}/${state.total}`;
     cancelButton.style.display = "block";
@@ -144,14 +207,7 @@ document.addEventListener("DOMContentLoaded", () => {
     progressFill.style.width = percent + "%";
 
     if (state.currentCell) {
-      showStatus(
-        `Печать ячейки ${state.currentCell} (${state.processedCount + 1} из ${state.total})`,
-        "info",
-        0
-      );
-    }
-
-    if (state.lastPrintedCell !== undefined && state.currentCell) {
+      showStatus(`Печать ячейки ${state.currentCell} (${state.processedCount + 1} из ${state.total})`, "info", 0);
       lastCell.textContent = state.currentCell;
     }
   }
@@ -161,6 +217,7 @@ document.addEventListener("DOMContentLoaded", () => {
     printButton.textContent = "Напечатать";
     cancelButton.style.display = "none";
     input.disabled = false;
+    input.focus();
 
     progressFill.style.width = "100%";
     setTimeout(() => {
@@ -169,26 +226,16 @@ document.addEventListener("DOMContentLoaded", () => {
     }, 800);
 
     if (cancelled) {
-      showStatus(
-        `⏹️ Отменено. Напечатано ${state.successCount} из ${state.total}`,
-        "warning",
-        6000
-      );
+      showStatus(`⏹️ Отменено. Напечатано ${state.successCount} из ${state.total}`, "warning", 6000);
     } else if (state.failCount === 0) {
       showStatus(`✅ Напечатано ${state.successCount} из ${state.total} ячеек`, "success", 6000);
     } else {
-      showStatus(
-        `⚠️ Успешно: ${state.successCount}, ошибок: ${state.failCount} (${state.failedCells.join(", ")})`,
-        "warning",
-        8000
-      );
+      showStatus(`⚠️ Успешно: ${state.successCount}, ошибок: ${state.failCount} (${state.failedCells.join(", ")})`, "warning", 8000);
     }
-
-    loadLastPrint();
+    loadStorageState();
   }
 
-  // ---- Команды в background.js ----
-  function startPrint(text) {
+  async function startPrint(text) {
     const { cells, error } = parseCellRange(text.trim());
     if (error) {
       showStatus("⚠️ " + error, "warning", 5000);
@@ -199,48 +246,37 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
 
-    chrome.runtime.sendMessage({ action: "startRangePrint", cells }, () => {
-      void chrome.runtime.lastError;
-    });
+    const online = await checkServer();
+    if (!online) {
+      showStatus("⚠️ Сервер печати недоступен — значения не отправлены", "warning", 5000);
+      return;
+    }
+
+    input.value = "";
+    chrome.runtime.sendMessage({ action: "startRangePrint", cells }, () => { void chrome.runtime.lastError; });
   }
 
   function cancelPrint() {
-    chrome.runtime.sendMessage({ action: "cancelRangePrint" }, () => {
-      void chrome.runtime.lastError;
-    });
+    chrome.runtime.sendMessage({ action: "cancelRangePrint" }, () => { void chrome.runtime.lastError; });
     showStatus("⏹️ Останавливаем после текущей ячейки...", "warning", 0);
   }
 
-  // ---- Сообщения от background.js (обновление прогресса в реальном времени) ----
   chrome.runtime.onMessage.addListener((message) => {
-    if (message.action === "rangePrintUpdate") {
-      renderRangeState(message.state);
-    } else if (message.action === "rangePrintComplete") {
-      renderCompletion(message.state, message.cancelled);
-    }
+    if (message.action === "rangePrintUpdate") renderRangeState(message.state);
+    else if (message.action === "rangePrintComplete") renderCompletion(message.state, message.cancelled);
   });
 
-  // ---- События ----
   printButton.addEventListener("click", () => startPrint(input.value));
-
-  input.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") startPrint(input.value);
-  });
-
+  input.addEventListener("keydown", (event) => { if (event.key === "Enter") startPrint(input.value); });
   input.addEventListener("focus", hideStatus);
-
   cancelButton.addEventListener("click", cancelPrint);
 
-  // ---- Инициализация ----
   checkServer();
-  loadLastPrint();
+  loadStorageState();
   setInterval(checkServer, 10000);
 
-  // Узнаём у background.js, не идёт ли уже печать (если popup был
-  // переоткрыт во время выполнения серийной печати)
   chrome.runtime.sendMessage({ action: "getRangePrintState" }, (state) => {
     void chrome.runtime.lastError;
     if (state) renderRangeState(state);
   });
-
 });

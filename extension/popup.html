@@ -1,284 +1,395 @@
-<!--
-  ============================================================
-  popup.html - Интерфейс расширения
-  ============================================================
--->
 <!DOCTYPE html>
 <html lang="ru">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>StickerPrint</title>
+  <title>StickerPrint v6.0</title>
   <style>
-    /* ---- CSS Переменные (тема) ---- */
-    :root {
-      --bg: #020617;
-      --card: #1e293b;
-      --text: #f8fafc;
-      --muted: #94a3b8;
-      --primary: #3b82f6;
-      --green: #22c55e;
-      --red: #ef4444;
-      --yellow: #eab308;
-    }
-
-    /* ---- Сброс стилей ---- */
-    * { box-sizing: border-box; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      width: 320px;
-      min-height: 380px;
-      margin: 0;
-      padding: 18px;
-      font-family: "Segoe UI", Arial, sans-serif;
-      background: linear-gradient(145deg, #0f172a, #020617);
-      color: var(--text);
+      width: 390px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+      background: #14161b;
+      color: #e4e6eb;
+      padding: 16px;
+      line-height: 1.45;
     }
 
-    /* ---- Контейнер ---- */
-    .container {
-      background: rgba(30, 41, 59, .9);
-      border-radius: 18px;
-      padding: 18px;
-      box-shadow: 0 15px 35px rgba(0,0,0,.4);
-      border: 1px solid rgba(255,255,255,.08);
-    }
-
-    /* ---- Шапка ---- */
-    .header {
+    .topbar {
       display: flex;
       align-items: center;
-      gap: 12px;
-      margin-bottom: 18px;
-    }
-    .logo {
-      width: 42px;
-      height: 42px;
-      border-radius: 12px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 22px;
-      background: linear-gradient(135deg, #3b82f6, #06b6d4);
-    }
-    .title { font-size: 18px; font-weight: 700; }
-    .subtitle {
-      font-size: 12px;
-      color: var(--muted);
-      margin-top: 3px;
-    }
-
-    /* ---- Поле ввода ---- */
-    .label {
-      font-size: 13px;
-      color: var(--muted);
-      margin-bottom: 8px;
-    }
-    input {
-      width: 100%;
-      padding: 13px;
-      border-radius: 12px;
-      border: 1px solid rgba(255,255,255,.1);
-      background: #0f172a;
-      color: white;
-      font-size: 15px;
-      outline: none;
-    }
-    input:focus { border-color: var(--primary); }
-    input:disabled {
-      opacity: 0.5;
-      cursor: not-allowed;
-    }
-
-    /* ---- Кнопка ---- */
-    button {
-      margin-top: 12px;
-      width: 100%;
-      padding: 13px;
-      border: 0;
-      border-radius: 12px;
-      background: linear-gradient(135deg, #3b82f6, #2563eb);
-      color: white;
-      font-weight: 600;
-      font-size: 15px;
-      cursor: pointer;
-      transition: .2s;
-    }
-    button:hover { transform: translateY(-1px); }
-    button:disabled {
-      opacity: 0.5;
-      cursor: not-allowed;
-      transform: none;
-    }
-    button.secondary {
-      background: linear-gradient(135deg, #334155, #1e293b);
-      border: 1px solid rgba(255,255,255,.08);
-    }
-    button.danger {
-      background: linear-gradient(135deg, #ef4444, #b91c1c);
-    }
-
-    /* ---- Статус сервера ---- */
-    .status {
-      margin-top: 16px;
-      padding: 12px;
-      border-radius: 12px;
-      background: rgba(255,255,255,.04);
-    }
-    .status-line {
-      display: flex;
       justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .brand {
+      display: flex;
       align-items: center;
-      font-size: 13px;
+      gap: 8px;
+    }
+    .title {
+      font-size: 19px;
+      font-weight: 700;
+      color: #ffffff;
+      letter-spacing: 0.2px;
+    }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #1f2937;
+      color: #61afef;
+      border: 1px solid #2e3b4e;
+      white-space: nowrap;
+    }
+    .pill.online {
+      background: #14261c;
+      color: #3fb950;
+      border-color: #234731;
+    }
+    .pill.offline {
+      background: #2b1619;
+      color: #ff938b;
+      border-color: #6b262d;
     }
     .dot {
       width: 8px;
       height: 8px;
       border-radius: 50%;
-      display: inline-block;
-      margin-right: 7px;
-      background: #64748b;
+      background: #7f8794;
+      flex-shrink: 0;
     }
-    .dot.online {
-      background: var(--green);
-      box-shadow: 0 0 8px var(--green);
+    .pill.online .dot {
+      background: #3fb950;
+      box-shadow: 0 0 6px #3fb950;
     }
-    .dot.offline {
-      background: var(--red);
-      box-shadow: 0 0 8px var(--red);
+    .pill.offline .dot {
+      background: #f85149;
+      box-shadow: 0 0 6px #f85149;
     }
 
-    /* ---- Сообщения о статусе печати ---- */
-    .status-message {
-      margin-top: 10px;
-      padding: 10px 12px;
-      border-radius: 10px;
-      font-size: 12px;
+    .card {
+      background: #1b1e25;
+      border: 1px solid #2a2e38;
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+      margin-bottom: 12px;
+    }
+    .card:last-child {
+      margin-bottom: 0;
+    }
+    .card-title {
+      font-size: 15px;
+      font-weight: 700;
+      color: #ffffff;
+      margin-bottom: 12px;
+      padding-bottom: 9px;
+      border-bottom: 1px solid #272b34;
+    }
+
+    /* Карточка самообучения */
+    .learning-card {
       display: none;
-      word-wrap: break-word;
-      line-height: 1.4;
-      white-space: pre-line;
+      background: #23191c;
+      border-color: #7d2c32;
     }
-    .status-message.success {
+    .learning-card.active {
       display: block;
-      background: rgba(34,197,94,0.15);
-      color: var(--green);
-      border: 1px solid rgba(34,197,94,0.2);
     }
-    .status-message.error {
+    .learning-card .card-title {
+      color: #ff938b;
+      border-bottom-color: #462226;
+      line-height: 1.35;
+    }
+    .candidate-box {
+      background: #121419;
+      border: 1px solid #353b48;
+      border-radius: 10px;
+      padding: 14px 12px;
+      text-align: center;
+      margin-bottom: 12px;
+    }
+    .candidate-value {
+      font-family: Consolas, Monaco, monospace;
+      font-size: 28px;
+      font-weight: 700;
+      color: #3fb950;
+      letter-spacing: 0.5px;
+      margin-bottom: 6px;
+      word-break: break-word;
+    }
+    .candidate-path {
+      font-size: 12px;
+      color: #848d9a;
+      font-family: Consolas, Monaco, monospace;
+      word-break: break-all;
+    }
+    .learning-actions {
+      display: flex;
+      gap: 10px;
+    }
+    .btn-learn-yes {
+      flex: 1.5;
+      background: #2ea043;
+      color: #ffffff;
+      border: none;
+      border-radius: 8px;
+      padding: 12px 10px;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: opacity 0.15s;
+    }
+    .btn-learn-yes:hover { opacity: 0.92; }
+    .btn-learn-no {
+      flex: 1;
+      background: #14171d;
+      color: #c9d1d9;
+      border: 1px solid #343946;
+      border-radius: 8px;
+      padding: 12px 10px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 0.15s, color 0.15s;
+    }
+    .btn-learn-no:hover {
+      border-color: #4d5566;
+      color: #ffffff;
+    }
+
+    /* Карточка ручной и серийной печати */
+    label {
       display: block;
-      background: rgba(239,68,68,0.15);
-      color: var(--red);
-      border: 1px solid rgba(239,68,68,0.2);
+      font-size: 13px;
+      font-weight: 600;
+      color: #b4bcc8;
+      margin-bottom: 6px;
+    }
+    input[type="text"] {
+      width: 100%;
+      padding: 12px 13px;
+      background: #121419;
+      border: 1px solid #343946;
+      border-radius: 8px;
+      color: #f0f2f5;
+      font-size: 17px;
+      outline: none;
+      margin-bottom: 8px;
+      transition: border-color 0.15s;
+    }
+    input[type="text"]::placeholder {
+      font-size: 13px;
+      color: #67707e;
+    }
+    input[type="text"]:focus {
+      border-color: #61afef;
+    }
+    .hint {
+      font-size: 12.5px;
+      color: #7f8794;
+      margin-bottom: 14px;
+      line-height: 1.38;
+    }
+    .hint code {
+      font-family: Consolas, Monaco, monospace;
+      color: #c9d1d9;
+      background: #121419;
+      border: 1px solid #282c36;
+      border-radius: 4px;
+      padding: 1px 5px;
+      font-size: 12px;
+    }
+
+    .btn-row {
+      display: flex;
+      gap: 10px;
+    }
+    button.primary {
+      width: 100%;
+      padding: 12px 16px;
+      background: #2b7de9;
+      color: #ffffff;
+      border: none;
+      border-radius: 8px;
+      font-size: 15px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: opacity 0.15s;
+    }
+    button.primary:hover:not(:disabled) { opacity: 0.92; }
+    button.primary:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+    button.danger {
+      display: none;
+      padding: 12px 14px;
+      background: #d93025;
+      color: #ffffff;
+      border: none;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .progress-bar {
+      display: none;
+      width: 100%;
+      height: 6px;
+      background: #121419;
+      border: 1px solid #282c36;
+      border-radius: 999px;
+      margin-top: 12px;
+      overflow: hidden;
+    }
+    .progress-bar.active {
+      display: block;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: #61afef;
+      transition: width 0.2s;
+    }
+
+    .status-message {
+      font-size: 13px;
+      margin-top: 10px;
+      padding: 9px 12px;
+      border-radius: 8px;
+      display: none;
+      line-height: 1.38;
     }
     .status-message.info {
       display: block;
-      background: rgba(59,130,246,0.15);
-      color: var(--primary);
-      border: 1px solid rgba(59,130,246,0.2);
+      background: #17202b;
+      border: 1px solid #283a50;
+      color: #9ec5f8;
+    }
+    .status-message.success {
+      display: block;
+      background: #14261c;
+      border: 1px solid #265437;
+      color: #56d364;
     }
     .status-message.warning {
       display: block;
-      background: rgba(234,179,8,0.15);
-      color: var(--yellow);
-      border: 1px solid rgba(234,179,8,0.2);
+      background: #2b1619;
+      border: 1px solid #6b262d;
+      color: #ff938b;
     }
 
-    /* ---- Последняя печать ---- */
-    .last {
-      margin-top: 12px;
-      padding: 12px;
-      border-radius: 12px;
-      background: rgba(255,255,255,.04);
-      font-size: 13px;
+    /* Карточка состояния и сброса */
+    .meta-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
     }
-    .last-value {
-      margin-top: 5px;
-      font-size: 20px;
+    .meta-item {
+      background: #14171d;
+      border: 1px solid #272b34;
+      border-radius: 8px;
+      padding: 8px 12px;
+      min-width: 130px;
+    }
+    .meta-item span {
+      display: block;
+      font-size: 11.5px;
+      color: #7f8794;
+      margin-bottom: 2px;
+    }
+    .last-cell-val {
+      font-family: Consolas, Monaco, monospace;
+      color: #e4e6eb;
+      font-size: 15px;
       font-weight: 700;
-      color: #60a5fa;
     }
-
-    /* ---- Серийная печать / прогресс ---- */
-    .hint {
-      font-size: 11px;
-      color: var(--muted);
-      margin-top: 6px;
-      line-height: 1.4;
+    .reset-link {
+      background: #14171d;
+      border: 1px solid #2e3340;
+      border-radius: 8px;
+      color: #b4bcc8;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 10px 12px;
+      cursor: pointer;
+      transition: border-color 0.15s, color 0.15s, background 0.15s;
     }
-    .progress-bar {
-      margin-top: 10px;
-      height: 6px;
-      border-radius: 4px;
-      background: rgba(255,255,255,.08);
-      overflow: hidden;
-      display: none;
+    .reset-link:hover {
+      border-color: #6b262d;
+      color: #ff938b;
     }
-    .progress-bar.active { display: block; }
-    .progress-bar-fill {
-      height: 100%;
-      width: 0%;
-      background: linear-gradient(90deg, #3b82f6, #06b6d4);
-      transition: width .2s ease;
-    }
-    #cancelButton { display: none; }
-
-    /* ---- Подвал ---- */
-    .footer {
-      margin-top: 14px;
-      text-align: center;
-      font-size: 11px;
-      color: var(--muted);
+    .reset-link.confirming {
+      background: #2b1619;
+      border-color: #d93025;
+      color: #ff938b;
     }
   </style>
 </head>
 <body>
-  <div class="container">
-
-    <!-- Шапка -->
-    <div class="header">
-      <div class="logo">🖨️</div>
-      <div>
-        <div class="title">StickerPrint</div>
-        <div class="subtitle">Автопечать ячеек OZON PVZ</div>
-      </div>
+  <div class="topbar">
+    <div class="brand">
+      <span class="title">StickerPrint</span>
+      <span class="pill">v6.0</span>
     </div>
-
-    <!-- Поле ввода -->
-    <div class="label">Номер ячейки или диапазон</div>
-    <input id="cellInput" placeholder="напр. 105, П15-П20, 100-105">
-    <div class="hint">Диапазоны через тире (можно с литерой: П15-П20), значения — через запятую</div>
-
-    <!-- Кнопки -->
-    <button id="printButton">Напечатать</button>
-    <button id="cancelButton" class="danger">Отменить печать</button>
-
-    <!-- Прогресс -->
-    <div id="progressBar" class="progress-bar">
-      <div id="progressBarFill" class="progress-bar-fill"></div>
+    <div id="serverBadge" class="pill">
+      <span id="serverDot" class="dot"></span>
+      <span id="serverStatus">проверка...</span>
     </div>
-
-    <!-- Статус -->
-    <div class="status">
-      <div class="status-line">
-        <span>
-          <span id="serverDot" class="dot"></span>
-          Сервер печати
-        </span>
-        <span id="serverStatus">проверка...</span>
-      </div>
-      <div id="statusMessage" class="status-message"></div>
-    </div>
-
-    <!-- Последняя печать -->
-    <div class="last">
-      <div>Последняя печать</div>
-      <div id="lastCell" class="last-value">—</div>
-    </div>
-
-    <!-- Подвал -->
-    <div class="footer">Enter — быстрая печать. Печать продолжается, даже если окно закрыто</div>
-
   </div>
+
+  <!-- Карточка самообучения -->
+  <div id="learningCard" class="card learning-card">
+    <div class="card-title">Обнаружена новая структура ответа Ozon. Подтвердите печать:</div>
+    <div class="candidate-box">
+      <div id="candidateValue" class="candidate-value">—</div>
+      <div id="candidatePath" class="candidate-path"></div>
+    </div>
+    <div class="learning-actions">
+      <button id="btnLearnYes" class="btn-learn-yes">Да, печатать и сохранить</button>
+      <button id="btnLearnNo" class="btn-learn-no">Нет, дальше</button>
+    </div>
+  </div>
+
+  <!-- Карточка печати -->
+  <div class="card">
+    <div class="card-title">Ручная и серийная печать</div>
+    <label for="cellInput">Номер ячейки или диапазон</label>
+    <input type="text" id="cellInput" placeholder="105, 100-105, П15-П20, А50-60" autofocus>
+    <div class="hint">
+      Примеры: <code>105</code>, <code>100-105</code>, <code>П15-П20</code>, <code>А50-60</code>, список — через запятую
+    </div>
+
+    <div class="btn-row">
+      <button id="printButton" class="primary">Напечатать</button>
+      <button id="cancelButton" class="danger">Отмена</button>
+    </div>
+
+    <div id="progressBar" class="progress-bar">
+      <div id="progressBarFill" class="progress-fill"></div>
+    </div>
+    <div id="statusMessage" class="status-message"></div>
+  </div>
+
+  <!-- Карточка состояния -->
+  <div class="card">
+    <div class="meta-row">
+      <div class="meta-item">
+        <span>Последняя печать</span>
+        <strong id="lastCell" class="last-cell-val">—</strong>
+      </div>
+      <button id="resetRulesBtn" class="reset-link" title="Удалить сохранённые маршруты и чёрный список">Сброс правил (0/3)</button>
+    </div>
+  </div>
+
   <script src="popup.js"></script>
 </body>
 </html>
