@@ -60,6 +60,24 @@ DASH_PATTERN = re.compile(r"[-\u2010-\u2015\u2212].*")
 
 update_lock = threading.Lock()
 update_in_progress = False
+update_state = {
+    "state": "idle",
+    "version": "",
+    "downloaded": 0,
+    "total": 0,
+    "percent": 0,
+    "error": "",
+}
+
+
+def set_update_state(**kwargs):
+    with update_lock:
+        update_state.update(kwargs)
+
+
+def get_update_state():
+    with update_lock:
+        return dict(update_state)
 
 
 # ================================================================
@@ -240,11 +258,41 @@ def fetch_latest_setup_asset():
     return None
 
 
+def watch_installer_process(proc):
+    """Отслеживает завершение установщика и сбрасывает update_state."""
+    try:
+        exit_code = proc.wait()
+        if exit_code == 0:
+            set_update_state(state="idle", downloaded=0, total=0, percent=0, error="")
+        else:
+            set_update_state(
+                state="error",
+                downloaded=0,
+                total=0,
+                percent=0,
+                error=f"Установка отменена или прервана (код {exit_code}).",
+            )
+    except Exception:
+        set_update_state(state="idle", downloaded=0, total=0, percent=0, error="")
+
+
 def download_and_run_installer(asset):
     """Скачивает StickerPrint_Setup.exe во временную папку и запускает тихое обновление."""
     global update_in_progress
     target_path = os.path.join(tempfile.gettempdir(), SETUP_ASSET_NAME)
+    total_size = int(asset.get("size") or 0)
+    tag = str(asset.get("tag") or "")
+
     try:
+        set_update_state(
+            state="downloading",
+            version=tag,
+            downloaded=0,
+            total=total_size,
+            percent=0,
+            error="",
+        )
+
         req = urllib.request.Request(
             asset["url"],
             headers={"User-Agent": f"StickerPrint-Server/{SERVER_VERSION}"},
@@ -253,6 +301,12 @@ def download_and_run_installer(asset):
         downloaded = 0
 
         with urllib.request.urlopen(req, timeout=120) as resp, open(target_path, "wb") as out:
+            if total_size <= 0:
+                header_len = resp.headers.get("Content-Length")
+                if header_len and header_len.isdigit():
+                    total_size = int(header_len)
+                    set_update_state(total=total_size)
+
             while True:
                 chunk = resp.read(65536)
                 if not chunk:
@@ -260,26 +314,51 @@ def download_and_run_installer(asset):
                 out.write(chunk)
                 hasher.update(chunk)
                 downloaded += len(chunk)
+                percent = min(100, int(downloaded * 100 / total_size)) if total_size > 0 else 0
+                set_update_state(
+                    state="downloading",
+                    downloaded=downloaded,
+                    total=total_size,
+                    percent=percent,
+                )
 
         if downloaded <= 0 or (asset["size"] > 0 and downloaded != asset["size"]):
+            set_update_state(
+                state="error",
+                error="Размер загруженного файла не совпадает с релизом.",
+            )
             return
+
+        set_update_state(
+            state="verifying",
+            downloaded=downloaded,
+            total=total_size or downloaded,
+            percent=100,
+        )
 
         if asset["digest"].startswith("sha256:"):
             expected_sha = asset["digest"].split(":", 1)[1].strip().lower()
             if expected_sha and hasher.hexdigest().lower() != expected_sha:
+                set_update_state(
+                    state="error",
+                    error="Ошибка проверки контрольной суммы SHA-256.",
+                )
                 return
+
+        set_update_state(state="launching", percent=100)
 
         creationflags = (
             getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
         )
-        subprocess.Popen(
+        proc = subprocess.Popen(
             [target_path, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
             close_fds=True,
             creationflags=creationflags,
         )
-    except Exception:
-        pass
+        threading.Thread(target=watch_installer_process, args=(proc,), daemon=True).start()
+    except Exception as e:
+        set_update_state(state="error", error=str(e))
     finally:
         with update_lock:
             update_in_progress = False
@@ -1026,7 +1105,8 @@ def index():
             "print": "/print (POST)",
             "api_settings": "/api/settings (POST)",
             "api_printers": "/api/printers (GET)",
-            "api_update": "/api/update (POST)"
+            "api_update": "/api/update (POST)",
+            "api_update_status": "/api/update/status (GET)"
         },
         "config": {
             "printer": config.get_printer_name() or "Не выбран",
@@ -1099,19 +1179,37 @@ def trigger_update():
     except Exception as e:
         with update_lock:
             update_in_progress = False
+        set_update_state(state="error", error=f"Не удалось проверить релиз: {e}")
         return jsonify({"status": "error", "message": f"Не удалось проверить релиз: {e}"}), 502
 
     if not asset:
         with update_lock:
             update_in_progress = False
+        set_update_state(
+            state="error",
+            error=f"Файл {SETUP_ASSET_NAME} не найден в последнем релизе",
+        )
         return jsonify({"status": "error", "message": f"Файл {SETUP_ASSET_NAME} не найден в последнем релизе"}), 404
 
+    set_update_state(
+        state="downloading",
+        version=asset["tag"],
+        downloaded=0,
+        total=int(asset.get("size") or 0),
+        percent=0,
+        error="",
+    )
     threading.Thread(target=download_and_run_installer, args=(asset,), daemon=True).start()
     return jsonify({
         "status": "started",
         "version": asset["tag"],
         "message": f"Загружаем {SETUP_ASSET_NAME} ({asset['tag']}) и запускаем установку"
     })
+
+
+@app.route("/api/update/status", methods=["GET"])
+def update_status():
+    return jsonify(get_update_state())
 
 
 @app.route("/print", methods=["POST"])

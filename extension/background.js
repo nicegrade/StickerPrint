@@ -177,10 +177,10 @@ async function installUpdateViaServer() {
     clearTimeout(timeoutId);
     let data = {};
     try { data = await resp.json(); } catch {}
-    if (!resp.ok || data.status !== "success") {
+    if (!resp.ok || (data.status !== "success" && data.status !== "started")) {
       return { ok: false, error: data.message || `Ошибка сервера (${resp.status})` };
     }
-    return { ok: true, message: data.message || "Загружаем обновление..." };
+    return { ok: true, status: data.status, message: data.message || "Загружаем обновление..." };
   } catch {
     clearTimeout(timeoutId);
     return { ok: false, error: "Сервер печати недоступен" };

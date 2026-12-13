@@ -22,6 +22,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const btnUpdateDismiss = document.getElementById("btnUpdateDismiss");
   const checkUpdateBtn   = document.getElementById("checkUpdateBtn");
 
+  const UPDATE_STATUS_URL = "http://127.0.0.1:3000/api/update/status";
+
   let statusTimeout = null;
   let resetConfirmTimeout = null;
   let isConfirmingReset = false;
@@ -29,6 +31,8 @@ document.addEventListener("DOMContentLoaded", () => {
   let pendingData = null;
   let pendingUpdateData = null;
   let candidateIndex = 0;
+  let updatePollTimer = null;
+  let updateProgressActive = false;
 
   function showStatus(message, type = "info", duration = 5000) {
     statusMsg.textContent = message;
@@ -46,6 +50,114 @@ document.addEventListener("DOMContentLoaded", () => {
     statusMsg.className = "status-message";
     statusMsg.textContent = "";
     if (statusTimeout) clearTimeout(statusTimeout);
+  }
+
+  function formatMegabytes(bytes) {
+    const mb = (Number(bytes) || 0) / (1024 * 1024);
+    return mb.toFixed(1);
+  }
+
+  function stopUpdatePolling(resetBar = false) {
+    if (updatePollTimer) {
+      clearInterval(updatePollTimer);
+      updatePollTimer = null;
+    }
+    if (resetBar && updateProgressActive) {
+      updateProgressActive = false;
+      progressBar.className = "progress-bar";
+      progressFill.style.width = "0%";
+    }
+  }
+
+  function renderUpdateStatus(data) {
+    if (!data || !data.state || data.state === "idle") {
+      btnUpdateInstall.disabled = false;
+      stopUpdatePolling(true);
+      return false;
+    }
+
+    if (data.state === "downloading") {
+      updateProgressActive = true;
+      btnUpdateInstall.disabled = true;
+      progressBar.className = "progress-bar active";
+      const downloaded = Number(data.downloaded) || 0;
+      const total = Number(data.total) || 0;
+      const percent = total > 0
+        ? Math.min(100, Math.max(0, Math.round(Number(data.percent) || (downloaded * 100) / total)))
+        : 0;
+      progressFill.style.width = percent + "%";
+      if (total > 0) {
+        showStatus(
+          `Загрузка обновления: ${formatMegabytes(downloaded)} / ${formatMegabytes(total)} МБ (${percent}%)`,
+          "info",
+          0
+        );
+      } else {
+        showStatus(`Загрузка обновления: ${formatMegabytes(downloaded)} МБ...`, "info", 0);
+      }
+      return true;
+    }
+
+    if (data.state === "verifying") {
+      updateProgressActive = true;
+      btnUpdateInstall.disabled = true;
+      progressBar.className = "progress-bar active";
+      progressFill.style.width = "100%";
+      showStatus("Проверка целостности файла...", "info", 0);
+      return true;
+    }
+
+    if (data.state === "launching") {
+      updateProgressActive = true;
+      btnUpdateInstall.disabled = true;
+      progressBar.className = "progress-bar active";
+      progressFill.style.width = "100%";
+      showStatus("Запуск установщика — подтвердите окно Windows (UAC)", "success", 0);
+      return true;
+    }
+
+    if (data.state === "error") {
+      btnUpdateInstall.disabled = false;
+      stopUpdatePolling(true);
+      showStatus("⚠️ " + (data.error || "Ошибка загрузки обновления"), "warning", 7000);
+      return false;
+    }
+
+    return false;
+  }
+
+  async function pollUpdateStatusOnce() {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+    try {
+      const resp = await fetch(UPDATE_STATUS_URL, {
+        method: "GET",
+        cache: "no-store",
+        signal: controller.signal
+      });
+      clearTimeout(timer);
+      if (!resp.ok) return false;
+      const data = await resp.json();
+      const shouldContinue = renderUpdateStatus(data);
+      if (!shouldContinue) {
+        stopUpdatePolling(false);
+      }
+      return shouldContinue;
+    } catch {
+      clearTimeout(timer);
+      return false;
+    }
+  }
+
+  function startUpdatePolling() {
+    if (updatePollTimer) return;
+    pollUpdateStatusOnce().then((active) => {
+      if (active && !updatePollTimer) {
+        updatePollTimer = setInterval(() => {
+          pollUpdateStatusOnce();
+        }, 1000);
+      }
+    });
   }
 
   function resetConfirmState() {
@@ -158,15 +270,16 @@ document.addEventListener("DOMContentLoaded", () => {
 
   btnUpdateInstall.addEventListener("click", () => {
     btnUpdateInstall.disabled = true;
-    showStatus("Загружаем и запускаем установщик...", "info", 0);
+    showStatus("Запуск загрузки обновления...", "info", 0);
     chrome.runtime.sendMessage({ action: "installUpdate" }, (res) => {
-      btnUpdateInstall.disabled = false;
       if (res && res.ok) {
-        showStatus(res.message || "Подтвердите запуск установщика (UAC)", "success", 8000);
+        startUpdatePolling();
       } else if (pendingUpdateData && pendingUpdateData.htmlUrl) {
+        btnUpdateInstall.disabled = false;
         showStatus((res && res.error ? res.error + ". " : "") + "Открываем страницу релиза...", "warning", 6000);
         chrome.tabs.create({ url: pendingUpdateData.htmlUrl });
       } else {
+        btnUpdateInstall.disabled = false;
         showStatus((res && res.error) || "Не удалось запустить обновление", "warning", 6000);
       }
     });
@@ -258,8 +371,10 @@ document.addEventListener("DOMContentLoaded", () => {
       printButton.textContent = "Напечатать";
       cancelButton.style.display = "none";
       input.disabled = false;
-      progressBar.className = "progress-bar";
-      progressFill.style.width = "0%";
+      if (!updateProgressActive) {
+        progressBar.className = "progress-bar";
+        progressFill.style.width = "0%";
+      }
       return;
     }
 
@@ -287,8 +402,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
     progressFill.style.width = "100%";
     setTimeout(() => {
-      progressBar.className = "progress-bar";
-      progressFill.style.width = "0%";
+      if (!updateProgressActive) {
+        progressBar.className = "progress-bar";
+        progressFill.style.width = "0%";
+      }
     }, 800);
 
     if (cancelled) {
@@ -339,6 +456,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   checkServer();
   loadStorageState();
+  startUpdatePolling();
   setInterval(checkServer, 10000);
 
   chrome.runtime.sendMessage({ action: "getRangePrintState" }, (state) => {
