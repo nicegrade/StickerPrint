@@ -57,6 +57,7 @@ function pushConfigToPage() {
   });
 }
 
+// Передаём конфигурацию при загрузке и при любом изменении в storage
 pushConfigToPage();
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -64,20 +65,18 @@ chrome.storage.onChanged.addListener((changes, area) => {
     if (changes.learnedRules || changes.ignoredUrlPatterns) {
       pushConfigToPage();
     }
+    // Если появился новый кандидат на обучение (pendingLearning) — проигрываем alert.wav
     if (changes.pendingLearning && changes.pendingLearning.newValue) {
       playAlertSound();
     }
+    // Если найдено активное обновление (available === true и не dismissed) — проигрываем alert.wav
     if (
       changes.pendingUpdate &&
       changes.pendingUpdate.newValue &&
       changes.pendingUpdate.newValue.available &&
       !changes.pendingUpdate.newValue.dismissed
     ) {
-      const prev = changes.pendingUpdate.oldValue;
-      const next = changes.pendingUpdate.newValue;
-      if (!prev || prev.version !== next.version || prev.dismissed) {
-        playAlertSound();
-      }
+      playAlertSound();
     }
   }
 });
