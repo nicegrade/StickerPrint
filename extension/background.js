@@ -3,25 +3,187 @@
 // ============================================================
 
 const PRINT_SERVER = "http://127.0.0.1:3000/print";
+const UPDATE_SERVER = "http://127.0.0.1:3000/api/update";
+const GITHUB_LATEST_API = "https://api.github.com/repos/nicegrade/StickerPrint/releases/latest";
+
 const RANGE_STATE_KEY = "rangePrintState";
 const RANGE_DELAY_MS = 350;
 const WATCHDOG_ALARM = "rangePrintWatchdog";
+const UPDATE_ALARM = "checkUpdatesDaily";
+const UPDATE_INTERVAL_MINUTES = 1440;
 
 let cachedLastCell = null;
 let autoPrintQueue = [];
 let isProcessingAutoQueue = false;
 
-chrome.storage.local.get(["lastPrintedCell", "pendingLearning"], (res) => {
+chrome.storage.local.get(["lastPrintedCell", "pendingLearning", "pendingUpdate"], (res) => {
   if (res.lastPrintedCell) cachedLastCell = res.lastPrintedCell;
-  updateBadge(res.pendingLearning);
+  updateBadge(res.pendingLearning, res.pendingUpdate);
+  ensureUpdateAlarm();
 });
 
-function updateBadge(pendingLearning) {
-  if (pendingLearning && Array.isArray(pendingLearning.candidates) && pendingLearning.candidates.length > 0) {
+chrome.runtime.onInstalled.addListener(() => {
+  ensureUpdateAlarm();
+  checkForUpdates(false);
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  ensureUpdateAlarm();
+});
+
+function ensureUpdateAlarm() {
+  chrome.alarms.get(UPDATE_ALARM, (alarm) => {
+    if (!alarm) {
+      chrome.alarms.create(UPDATE_ALARM, {
+        delayInMinutes: 1,
+        periodInMinutes: UPDATE_INTERVAL_MINUTES
+      });
+    }
+  });
+}
+
+function hasActiveLearning(pendingLearning) {
+  return Boolean(
+    pendingLearning &&
+    Array.isArray(pendingLearning.candidates) &&
+    pendingLearning.candidates.length > 0
+  );
+}
+
+function hasActiveUpdate(pendingUpdate) {
+  return Boolean(pendingUpdate && pendingUpdate.available && !pendingUpdate.dismissed);
+}
+
+function updateBadge(pendingLearning, pendingUpdate) {
+  if (hasActiveLearning(pendingLearning) || hasActiveUpdate(pendingUpdate)) {
     chrome.action.setBadgeText({ text: "!" });
     chrome.action.setBadgeBackgroundColor({ color: "#D93025" });
   } else {
     chrome.action.setBadgeText({ text: "" });
+  }
+}
+
+function syncBadgeFromStorage() {
+  chrome.storage.local.get(["pendingLearning", "pendingUpdate"], (res) => {
+    updateBadge(res.pendingLearning, res.pendingUpdate);
+  });
+}
+
+function normalizeVersion(tag) {
+  return String(tag || "")
+    .trim()
+    .replace(/^v/i, "")
+    .replace(/-.*$/, "");
+}
+
+function compareVersions(a, b) {
+  const pa = normalizeVersion(a).split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = normalizeVersion(b).split(".").map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const da = pa[i] || 0;
+    const db = pb[i] || 0;
+    if (da > db) return 1;
+    if (da < db) return -1;
+  }
+  return 0;
+}
+
+async function checkForUpdates(manual = false) {
+  const currentVersion = chrome.runtime.getManifest().version;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 7000);
+
+  try {
+    const resp = await fetch(GITHUB_LATEST_API, {
+      method: "GET",
+      headers: { "Accept": "application/vnd.github+json" },
+      cache: "no-store",
+      signal: controller.signal
+    });
+    clearTimeout(timeoutId);
+
+    if (!resp.ok) {
+      return { ok: false, error: `GitHub HTTP ${resp.status}` };
+    }
+
+    const release = await resp.json();
+    const latestTag = release.tag_name || "";
+    const latestVersion = normalizeVersion(latestTag);
+    const isNewer = Boolean(latestVersion) && compareVersions(latestVersion, currentVersion) > 0;
+
+    const stored = await chrome.storage.local.get(["pendingUpdate"]);
+    const prev = stored.pendingUpdate || null;
+
+    if (!isNewer) {
+      await chrome.storage.local.set({
+        pendingUpdate: {
+          available: false,
+          currentVersion,
+          version: latestVersion || currentVersion,
+          checkedAt: Date.now(),
+          dismissed: false
+        }
+      });
+      syncBadgeFromStorage();
+      return { ok: true, available: false, currentVersion, version: latestVersion || currentVersion };
+    }
+
+    const asset = Array.isArray(release.assets)
+      ? release.assets.find((a) => a && a.name === "StickerPrint_Setup.exe")
+      : null;
+
+    const dismissed = !manual && Boolean(prev && prev.version === latestVersion && prev.dismissed);
+    const pendingUpdate = {
+      available: true,
+      currentVersion,
+      version: latestVersion,
+      tagName: latestTag,
+      htmlUrl: release.html_url || "https://github.com/nicegrade/StickerPrint/releases/latest",
+      downloadUrl: asset ? asset.browser_download_url : "",
+      checkedAt: Date.now(),
+      dismissed
+    };
+
+    await chrome.storage.local.set({ pendingUpdate });
+    syncBadgeFromStorage();
+    return { ok: true, ...pendingUpdate };
+  } catch (e) {
+    clearTimeout(timeoutId);
+    return { ok: false, error: e && e.name === "AbortError" ? "Таймаут запроса" : "Нет связи с GitHub" };
+  }
+}
+
+async function dismissUpdateNotice() {
+  const stored = await chrome.storage.local.get(["pendingUpdate"]);
+  if (stored.pendingUpdate) {
+    await chrome.storage.local.set({
+      pendingUpdate: { ...stored.pendingUpdate, dismissed: true }
+    });
+  }
+  syncBadgeFromStorage();
+}
+
+async function installUpdateViaServer() {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 5000);
+  try {
+    const resp = await fetch(UPDATE_SERVER, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+      signal: controller.signal
+    });
+    clearTimeout(timeoutId);
+    let data = {};
+    try { data = await resp.json(); } catch {}
+    if (!resp.ok || data.status !== "success") {
+      return { ok: false, error: data.message || `Ошибка сервера (${resp.status})` };
+    }
+    return { ok: true, message: data.message || "Загружаем обновление..." };
+  } catch {
+    clearTimeout(timeoutId);
+    return { ok: false, error: "Сервер печати недоступен" };
   }
 }
 
@@ -49,9 +211,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     case "resetLearnedRules":
       chrome.storage.local.remove(["learnedRules", "ignoredUrlPatterns", "pendingLearning"], () => {
-        updateBadge(null);
+        syncBadgeFromStorage();
         sendResponse({ ok: true });
       });
+      return true;
+
+    case "checkForUpdates":
+      checkForUpdates(true).then(sendResponse);
+      return true;
+
+    case "dismissUpdate":
+      dismissUpdateNotice().then(() => sendResponse({ ok: true }));
+      return true;
+
+    case "installUpdate":
+      installUpdateViaServer().then(sendResponse);
       return true;
 
     case "startRangePrint":
@@ -123,7 +297,7 @@ async function processAutoQueue() {
 function handleLearningCandidates(payload) {
   if (!payload.candidates || payload.candidates.length === 0) return;
 
-  chrome.storage.local.get(["pendingLearning", "ignoredUrlPatterns"], (res) => {
+  chrome.storage.local.get(["pendingLearning", "ignoredUrlPatterns", "pendingUpdate"], (res) => {
     const ignored = Array.isArray(res.ignoredUrlPatterns) ? res.ignoredUrlPatterns : [];
     if (payload.urlPattern && ignored.includes(payload.urlPattern)) return;
 
@@ -143,7 +317,7 @@ function handleLearningCandidates(payload) {
     };
 
     chrome.storage.local.set({ pendingLearning: pending }, () => {
-      updateBadge(pending);
+      updateBadge(pending, res.pendingUpdate);
     });
   });
 }
@@ -159,7 +333,7 @@ async function dismissAndIgnorePattern(urlPattern) {
 
   await chrome.storage.local.set({ ignoredUrlPatterns: ignored });
   await chrome.storage.local.remove("pendingLearning");
-  updateBadge(null);
+  syncBadgeFromStorage();
 }
 
 async function confirmLearningRule(urlPattern, jsonPath, cellNumber) {
@@ -167,10 +341,9 @@ async function confirmLearningRule(urlPattern, jsonPath, cellNumber) {
   let rules = Array.isArray(res.learnedRules) ? res.learnedRules : [];
   let ignored = Array.isArray(res.ignoredUrlPatterns) ? res.ignoredUrlPatterns : [];
 
-  // Если правило подтвердили — убираем его из чёрного списка, если оно там было
-  ignored = ignored.filter(p => p !== urlPattern);
+  ignored = ignored.filter((p) => p !== urlPattern);
 
-  rules = rules.filter(r => !(r.urlPattern === urlPattern && JSON.stringify(r.jsonPath) === JSON.stringify(jsonPath)));
+  rules = rules.filter((r) => !(r.urlPattern === urlPattern && JSON.stringify(r.jsonPath) === JSON.stringify(jsonPath)));
   rules.unshift({
     urlPattern,
     jsonPath,
@@ -180,7 +353,7 @@ async function confirmLearningRule(urlPattern, jsonPath, cellNumber) {
 
   await chrome.storage.local.set({ learnedRules: rules, ignoredUrlPatterns: ignored });
   await chrome.storage.local.remove("pendingLearning");
-  updateBadge(null);
+  syncBadgeFromStorage();
 
   if (cellNumber) {
     cachedLastCell = null;
@@ -189,13 +362,15 @@ async function confirmLearningRule(urlPattern, jsonPath, cellNumber) {
 }
 
 // ============================================================
-// Серийная/ручная печать из popup
+// Серийная/ручная печать и расписание проверки обновлений
 // ============================================================
 resumeRangePrintIfNeeded();
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === WATCHDOG_ALARM) {
     resumeRangePrintIfNeeded();
+  } else if (alarm.name === UPDATE_ALARM) {
+    checkForUpdates(false);
   }
 });
 
@@ -283,7 +458,7 @@ async function runRangeQueue() {
     await setRangeState(state);
 
     if (i < state.cells.length - 1) {
-      await new Promise(resolve => setTimeout(resolve, RANGE_DELAY_MS));
+      await new Promise((resolve) => setTimeout(resolve, RANGE_DELAY_MS));
     }
   }
 

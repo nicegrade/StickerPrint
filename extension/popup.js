@@ -16,11 +16,18 @@ document.addEventListener("DOMContentLoaded", () => {
   const btnLearnNo     = document.getElementById("btnLearnNo");
   const resetRulesBtn  = document.getElementById("resetRulesBtn");
 
+  const updateCard       = document.getElementById("updateCard");
+  const updateVersion    = document.getElementById("updateVersion");
+  const btnUpdateInstall = document.getElementById("btnUpdateInstall");
+  const btnUpdateDismiss = document.getElementById("btnUpdateDismiss");
+  const checkUpdateBtn   = document.getElementById("checkUpdateBtn");
+
   let statusTimeout = null;
   let resetConfirmTimeout = null;
   let isConfirmingReset = false;
   let savedRulesCount = 0;
   let pendingData = null;
+  let pendingUpdateData = null;
   let candidateIndex = 0;
 
   function showStatus(message, type = "info", duration = 5000) {
@@ -73,24 +80,40 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  function loadStorageState() {
-    chrome.storage.local.get(["lastPrintedCell", "pendingLearning", "learnedRules"], (res) => {
-      if (res.lastPrintedCell) {
-        lastCell.textContent = res.lastPrintedCell;
-      }
-      savedRulesCount = Array.isArray(res.learnedRules) ? res.learnedRules.length : 0;
-      if (!isConfirmingReset) {
-        resetRulesBtn.textContent = `Сброс правил (${savedRulesCount}/3)`;
-      }
+  function renderUpdateCard(update) {
+    if (update && update.available && !update.dismissed) {
+      pendingUpdateData = update;
+      updateVersion.textContent = `v${update.version}`;
+      updateCard.classList.add("active");
+    } else {
+      pendingUpdateData = null;
+      updateCard.classList.remove("active");
+    }
+  }
 
-      if (res.pendingLearning && Array.isArray(res.pendingLearning.candidates) && res.pendingLearning.candidates.length > 0) {
-        pendingData = res.pendingLearning;
-        candidateIndex = 0;
-        renderCandidate();
-      } else {
-        learningCard.classList.remove("active");
+  function loadStorageState() {
+    chrome.storage.local.get(
+      ["lastPrintedCell", "pendingLearning", "learnedRules", "pendingUpdate"],
+      (res) => {
+        if (res.lastPrintedCell) {
+          lastCell.textContent = res.lastPrintedCell;
+        }
+        savedRulesCount = Array.isArray(res.learnedRules) ? res.learnedRules.length : 0;
+        if (!isConfirmingReset) {
+          resetRulesBtn.textContent = `Сброс правил (${savedRulesCount}/3)`;
+        }
+
+        renderUpdateCard(res.pendingUpdate);
+
+        if (res.pendingLearning && Array.isArray(res.pendingLearning.candidates) && res.pendingLearning.candidates.length > 0) {
+          pendingData = res.pendingLearning;
+          candidateIndex = 0;
+          renderCandidate();
+        } else {
+          learningCard.classList.remove("active");
+        }
       }
-    });
+    );
   }
 
   function renderCandidate() {
@@ -133,6 +156,49 @@ document.addEventListener("DOMContentLoaded", () => {
     renderCandidate();
   });
 
+  btnUpdateInstall.addEventListener("click", () => {
+    btnUpdateInstall.disabled = true;
+    showStatus("Загружаем и запускаем установщик...", "info", 0);
+    chrome.runtime.sendMessage({ action: "installUpdate" }, (res) => {
+      btnUpdateInstall.disabled = false;
+      if (res && res.ok) {
+        showStatus(res.message || "Подтвердите запуск установщика (UAC)", "success", 8000);
+      } else if (pendingUpdateData && pendingUpdateData.htmlUrl) {
+        showStatus((res && res.error ? res.error + ". " : "") + "Открываем страницу релиза...", "warning", 6000);
+        chrome.tabs.create({ url: pendingUpdateData.htmlUrl });
+      } else {
+        showStatus((res && res.error) || "Не удалось запустить обновление", "warning", 6000);
+      }
+    });
+  });
+
+  btnUpdateDismiss.addEventListener("click", () => {
+    chrome.runtime.sendMessage({ action: "dismissUpdate" }, () => {
+      updateCard.classList.remove("active");
+      pendingUpdateData = null;
+    });
+  });
+
+  checkUpdateBtn.addEventListener("click", () => {
+    checkUpdateBtn.disabled = true;
+    checkUpdateBtn.textContent = "Проверяем...";
+    chrome.runtime.sendMessage({ action: "checkForUpdates" }, (res) => {
+      checkUpdateBtn.disabled = false;
+      checkUpdateBtn.textContent = "Проверить обновления";
+      if (!res || !res.ok) {
+        showStatus("⚠️ " + ((res && res.error) || "Ошибка проверки обновлений"), "warning", 5000);
+        return;
+      }
+      if (res.available) {
+        renderUpdateCard(res);
+        showStatus(`Доступна версия v${res.version}`, "info", 5000);
+      } else {
+        renderUpdateCard(null);
+        showStatus(`Установлена актуальная версия (v${res.currentVersion})`, "success", 4000);
+      }
+    });
+  });
+
   resetRulesBtn.addEventListener("click", () => {
     if (!isConfirmingReset) {
       isConfirmingReset = true;
@@ -155,7 +221,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function parseCellRange(text) {
     const cells = [];
     const normalized = text.replace(/[\u2010-\u2015\u2212]/g, "-");
-    const parts = normalized.split(",").map(p => p.trim()).filter(Boolean);
+    const parts = normalized.split(",").map((p) => p.trim()).filter(Boolean);
 
     for (const part of parts) {
       const m = part.match(/^(\p{L}*)(\d+)\s*-\s*(\p{L}*)(\d+)$/u);

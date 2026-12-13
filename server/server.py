@@ -1,6 +1,6 @@
 # ================================================================
 # server.py - Сервер печати для StickerPrint (v2.0)
-# Быстрая фоновая FIFO-очередь печати и веб-интерфейс настроек
+# Быстрая фоновая FIFO-очередь печати, веб-настройки и автообновление
 # ================================================================
 
 import os
@@ -11,6 +11,10 @@ import threading
 import webbrowser
 import socket
 import re
+import hashlib
+import tempfile
+import subprocess
+import urllib.request
 from flask import Flask, request, jsonify, render_template_string
 import win32print
 import win32ui
@@ -23,6 +27,8 @@ from PIL import Image, ImageDraw
 # ================================================================
 
 SERVER_VERSION = "v2.0"
+GITHUB_LATEST_API = "https://api.github.com/repos/nicegrade/StickerPrint/releases/latest"
+SETUP_ASSET_NAME = "StickerPrint_Setup.exe"
 
 DEFAULT_CONFIG = {
     "label_width_mm": 30,       # Ширина этикетки в мм
@@ -51,6 +57,9 @@ PORT = 3000
 HOST = "0.0.0.0"
 
 DASH_PATTERN = re.compile(r"[-\u2010-\u2015\u2212].*")
+
+update_lock = threading.Lock()
+update_in_progress = False
 
 
 # ================================================================
@@ -201,6 +210,79 @@ def format_cell_number(cell_number, strip_after_dash=None, append_dot=None):
         formatted += "."
 
     return formatted
+
+
+# ================================================================
+# АВТООБНОВЛЕНИЕ С GITHUB RELEASES
+# ================================================================
+
+def fetch_latest_setup_asset():
+    """Запрашивает последний стабильный релиз nicegrade/StickerPrint на GitHub."""
+    req = urllib.request.Request(
+        GITHUB_LATEST_API,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": f"StickerPrint-Server/{SERVER_VERSION}",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        release = json.loads(resp.read().decode("utf-8"))
+
+    assets = release.get("assets") or []
+    for asset in assets:
+        if asset.get("name") == SETUP_ASSET_NAME and asset.get("browser_download_url"):
+            return {
+                "tag": release.get("tag_name", ""),
+                "url": asset["browser_download_url"],
+                "size": int(asset.get("size") or 0),
+                "digest": str(asset.get("digest") or ""),
+            }
+    return None
+
+
+def download_and_run_installer(asset):
+    """Скачивает StickerPrint_Setup.exe во временную папку и запускает тихое обновление."""
+    global update_in_progress
+    target_path = os.path.join(tempfile.gettempdir(), SETUP_ASSET_NAME)
+    try:
+        req = urllib.request.Request(
+            asset["url"],
+            headers={"User-Agent": f"StickerPrint-Server/{SERVER_VERSION}"},
+        )
+        hasher = hashlib.sha256()
+        downloaded = 0
+
+        with urllib.request.urlopen(req, timeout=120) as resp, open(target_path, "wb") as out:
+            while True:
+                chunk = resp.read(65536)
+                if not chunk:
+                    break
+                out.write(chunk)
+                hasher.update(chunk)
+                downloaded += len(chunk)
+
+        if downloaded <= 0 or (asset["size"] > 0 and downloaded != asset["size"]):
+            return
+
+        if asset["digest"].startswith("sha256:"):
+            expected_sha = asset["digest"].split(":", 1)[1].strip().lower()
+            if expected_sha and hasher.hexdigest().lower() != expected_sha:
+                return
+
+        creationflags = (
+            getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        )
+        subprocess.Popen(
+            [target_path, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
+            close_fds=True,
+            creationflags=creationflags,
+        )
+    except Exception:
+        pass
+    finally:
+        with update_lock:
+            update_in_progress = False
 
 
 # ================================================================
@@ -943,7 +1025,8 @@ def index():
             "settings": "/settings",
             "print": "/print (POST)",
             "api_settings": "/api/settings (POST)",
-            "api_printers": "/api/printers (GET)"
+            "api_printers": "/api/printers (GET)",
+            "api_update": "/api/update (POST)"
         },
         "config": {
             "printer": config.get_printer_name() or "Не выбран",
@@ -1001,6 +1084,34 @@ def save_settings():
 @app.route("/api/printers")
 def get_printers():
     return jsonify({"printers": config.get_available_printers(force_refresh=True)})
+
+
+@app.route("/api/update", methods=["POST"])
+def trigger_update():
+    global update_in_progress
+    with update_lock:
+        if update_in_progress:
+            return jsonify({"status": "started", "message": "Обновление уже загружается"})
+        update_in_progress = True
+
+    try:
+        asset = fetch_latest_setup_asset()
+    except Exception as e:
+        with update_lock:
+            update_in_progress = False
+        return jsonify({"status": "error", "message": f"Не удалось проверить релиз: {e}"}), 502
+
+    if not asset:
+        with update_lock:
+            update_in_progress = False
+        return jsonify({"status": "error", "message": f"Файл {SETUP_ASSET_NAME} не найден в последнем релизе"}), 404
+
+    threading.Thread(target=download_and_run_installer, args=(asset,), daemon=True).start()
+    return jsonify({
+        "status": "started",
+        "version": asset["tag"],
+        "message": f"Загружаем {SETUP_ASSET_NAME} ({asset['tag']}) и запускаем установку"
+    })
 
 
 @app.route("/print", methods=["POST"])
