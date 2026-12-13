@@ -38,7 +38,15 @@ DEFAULT_CONFIG = {
     "printer_name": ""          # Имя принтера (пусто = системный по умолчанию)
 }
 
-CONFIG_FILE = "config.json"
+
+def get_app_dir():
+    """Возвращает каталог рядом с server.exe или server.py независимо от cwd."""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+CONFIG_FILE = os.path.join(get_app_dir(), "config.json")
 PORT = 3000
 HOST = "0.0.0.0"
 
@@ -1070,11 +1078,21 @@ def create_tray_icon():
 # ЗАПУСК СЕРВЕРА
 # ================================================================
 
+def is_already_running():
+    """Проверяет, занят ли локальный порт сервера другим экземпляром."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.2)
+        return s.connect_ex(("127.0.0.1", PORT)) == 0
+
+
 def run_server():
     app.run(host=HOST, port=PORT, debug=False, use_reloader=False, threaded=True)
 
 
 def main():
+    if is_already_running():
+        return
+
     worker_thread = threading.Thread(target=print_worker, daemon=True)
     worker_thread.start()
 

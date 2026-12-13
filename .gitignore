@@ -9,7 +9,6 @@ env/
 # PyInstaller
 server/build/
 server/dist/
-server/*.spec
 
 # ---- Настройки сервера (личные данные принтера!) ----
 server/config.json
@@ -30,6 +29,4 @@ Thumbs.db
 *.rar
 
 *.exe
-*.iss
-icon.ico
 Output/

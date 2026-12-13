@@ -48,6 +48,28 @@
    ```
 2. **Расширение**: `chrome://extensions/` → **«Режим разработчика»** → **«Загрузить распакованное»** → выберите папку `extension/`.
 
+## 📦 Сборка бинарника и установщика (Windows)
+
+1. **Соберите `server/dist/server.exe` через PyInstaller** (из папки `server/`):
+   ```bash
+   cd server
+   pip install -r requirements.txt pyinstaller
+   pyinstaller server.spec
+   cd ..
+   ```
+   Спецификация `server/server.spec` использует относительные пути и подхватывает `server/icon.ico` автоматически.
+
+2. **Подготовьте Visual C++ Redistributable (x64):**
+   Скачайте [VC_redist.x64.exe от Microsoft](https://microsoft.com "Microsoft Visual C++ Redistributable x64 download") и положите файл в корень репозитория (он исключён из Git через `.gitignore`).
+
+3. **Скомпилируйте установщик в Inno Setup:**
+   Откройте `StickerPrint_Setup.iss` в [Inno Setup](https://jrsoftware.org "Inno Setup official website") и нажмите **Build → Compile** (или выполните из корня проекта):
+   ```bash
+   iscc StickerPrint_Setup.iss
+   ```
+   Скрипт возьмёт `icon.ico`, `server\dist\server.exe`, `extension\*` и `VC_redist.x64.exe` и сохранит готовый `StickerPrint_Setup.exe` в папку `Output/`.
+
+
 > ### 🚨 ВАЖНО: обновите открытые вкладки Turbo-PVZ!
 > **После установки или обновления расширения обязательно нажмите `F5` (или `Ctrl+R`) на каждой открытой вкладке Turbo-PVZ.**
 > Без перезагрузки страницы скрипт перехвата не внедрится и автопечать работать не будет.
