@@ -1,68 +1,198 @@
 (function() {
-  function sendCell(cellNumber, allowDuplicate) {
-    if (!cellNumber) return;
+  if (window.__SP_INSTALLED__) return;
+  window.__SP_INSTALLED__ = true;
+
+  let learnedRules = [];
+  let ignoredPatterns = [];
+
+  function sendToContent(type, payload) {
     window.postMessage({
       source: "StickerPrint",
-      type: "PRINT_CELL",
-      cellNumber: cellNumber,
-      allowDuplicate: !!allowDuplicate
+      type,
+      ...payload
     }, "*");
   }
 
-  function shelfToCell(raw) {
-    if (typeof raw !== "string") return null;
-    const m = raw.match(/Полка\s*[-\u2010-\u2015\u2212]?\s*(\d+)/i);
-    return m ? "П" + m[1] : null;
+  function sendCell(cellNumber) {
+    if (!cellNumber) return;
+    sendToContent("PRINT_CELL", { cellNumber: String(cellNumber).trim() });
   }
 
-  function handleResponse(url, data) {
-    if (!data) return;
+  // Получаем обученные и отклонённые правила от content.js
+  window.addEventListener("message", (event) => {
+    if (event.source !== window || !event.data) return;
+    if (event.data.source === "StickerPrint_Config" && event.data.type === "RULES_UPDATED") {
+      learnedRules = Array.isArray(event.data.rules) ? event.data.rules : [];
+      ignoredPatterns = Array.isArray(event.data.ignored) ? event.data.ignored : [];
+    }
+  });
+  sendToContent("REQUEST_RULES", {});
 
-    // 1. Приемка (обновленная структура ответа)
-    if (url.includes("/p-api/inbound/ReceiveByScan")) {
-      const articles = data.article && data.article.articles;
-      if (Array.isArray(articles) && articles.length > 0) {
-        const address = articles[0].article && articles[0].article.position && articles[0].article.position.address;
-        if (address) {
-          sendCell(address, false);
+  function normalizeUrlPattern(rawUrl) {
+    try {
+      const u = new URL(rawUrl, window.location.origin);
+      return u.pathname.replace(/\/\d+(?=\/|$)/g, "/*");
+    } catch {
+      return rawUrl.split("?")[0];
+    }
+  }
+
+  function extractByWildcardPath(obj, pathArray) {
+    const results = [];
+    function walk(node, idx) {
+      if (node === null || node === undefined) return;
+      if (idx === pathArray.length) {
+        if (typeof node === "string" || typeof node === "number") {
+          const val = String(node).trim();
+          if (val) results.push(val);
+        }
+        return;
+      }
+      const key = pathArray[idx];
+      if (key === "*") {
+        if (Array.isArray(node)) {
+          for (let i = 0; i < node.length; i++) {
+            walk(node[i], idx + 1);
+          }
+        }
+      } else if (typeof node === "object" && key in node) {
+        walk(node[key], idx + 1);
+      }
+    }
+    walk(obj, 0);
+    return results;
+  }
+
+  const TARGET_URL_HINTS = ["/p-api/", "/inbound/", "/wms", "/scan", "/receive"];
+  const PRIORITY_KEYS = new Set(["address", "positionaddress", "celladdress", "cell", "position"]);
+  const SECONDARY_KEYS = new Set(["soundcode", "zone", "shelf"]);
+  const KNOWN_STATUSES = new Set(["возвратный поток", "засыл"]);
+
+  function findCandidates(data) {
+    const foundMap = new Map();
+
+    function traverse(node, path) {
+      if (node === null || node === undefined) return;
+
+      if (Array.isArray(node)) {
+        for (let i = 0; i < node.length; i++) {
+          traverse(node[i], [...path, "*"]);
+        }
+        return;
+      }
+
+      if (typeof node === "object") {
+        for (const [k, v] of Object.entries(node)) {
+          traverse(v, [...path, k]);
+        }
+        return;
+      }
+
+      if (typeof node === "string" || typeof node === "number") {
+        const val = String(node).trim();
+        if (val.length < 2 || val.length > 30) return;
+
+        if (/^GRPC_/i.test(val)) return;
+        if (/^\d{6,}-\d+-\d+$/.test(val)) return;
+        if (/^ii\d{8,}$/i.test(val)) return;
+        if (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(val)) return;
+        if (/_ХАБ_|СКЛАД|СЦ_/i.test(val)) return;
+        if (/^\d{10,}$/.test(val)) return;
+
+        const lastKey = String(path[path.length - 1] || "").toLowerCase();
+        const isCellMask = /^\d{1,4}-\d{1,2}$/.test(val);
+        const isKnownStatus = KNOWN_STATUSES.has(val.toLowerCase());
+        const isPriorityKey = PRIORITY_KEYS.has(lastKey);
+        const isSecondaryKey = SECONDARY_KEYS.has(lastKey);
+
+        let score = 0;
+        if ((isCellMask || isKnownStatus) && isPriorityKey) score = 150;
+        else if (isCellMask || isKnownStatus) score = 120;
+        else if (isPriorityKey) score = 100;
+        else if (isSecondaryKey) score = 90;
+
+        if (score > 0) {
+          const pathKey = path.join(".");
+          const uniqueId = `${val}::${pathKey}`;
+          if (!foundMap.has(uniqueId)) {
+            foundMap.set(uniqueId, { value: val, jsonPath: path, score });
+          }
         }
       }
-      return;
     }
 
-    // 2. Размещение на Озон-полку (как есть)
-    if (url.includes("/MicroFFTransferApi/TransferByBarcodeArticle")) {
-      const cell = shelfToCell(data.transferSuccess && data.transferSuccess.cell);
-      if (cell) sendCell(cell, true);
-      return;
+    traverse(data, []);
+    return Array.from(foundMap.values()).sort((a, b) => b.score - a.score);
+  }
+
+  function handleResponse(url, method, data) {
+    if (!data || typeof data !== "object") return;
+    if (String(method || "POST").toUpperCase() !== "POST") return;
+
+    const urlPattern = normalizeUrlPattern(url);
+
+    // УРОВЕНЬ 1: Проверка обученных правил из storage
+    for (const rule of learnedRules) {
+      if (rule.urlPattern === urlPattern && Array.isArray(rule.jsonPath)) {
+        const cells = extractByWildcardPath(data, rule.jsonPath);
+        if (cells.length > 0) {
+          cells.forEach(c => sendCell(c));
+          return;
+        }
+      }
     }
 
-    // 3. Размещение на Озон-полку (переупакованные)
-    if (url.includes("/p-api/wms-selector/MicroFFTransferApi/TransferPackingArticle")) {
-      const cell = shelfToCell(data.success && data.success.cell);
-      if (cell) sendCell(cell, true);
+    // УРОВЕНЬ 2: Базовый штатный маршрут (/p-api/inbound/ReceiveByScan)
+    if (url.includes("/p-api/inbound/ReceiveByScan")) {
+      const cells = extractByWildcardPath(data, ["article", "articles", "*", "article", "position", "address"]);
+      if (cells.length > 0) {
+        cells.forEach(c => sendCell(c));
+        return;
+      }
+    }
+
+    // УРОВЕНЬ 3: Режим поиска кандидатов
+    // Если пользователь ранее отклонил этот URL ("Нет, дальше" до конца) — молчим навсегда
+    if (ignoredPatterns.includes(urlPattern)) return;
+
+    const isTargetEndpoint = TARGET_URL_HINTS.some(hint => url.includes(hint));
+    if (!isTargetEndpoint) return;
+
+    const candidates = findCandidates(data);
+    if (candidates.length > 0) {
+      sendToContent("LEARNING_CANDIDATES", {
+        url,
+        urlPattern,
+        candidates: candidates.slice(0, 5)
+      });
     }
   }
 
-  // Перехват fetch
   const originalFetch = window.fetch;
   window.fetch = async function(...args) {
+    const req = args[0];
+    const init = args[1] || {};
+    const method = (init.method || (req && req.method) || "GET").toUpperCase();
+    const url = typeof req === "string" ? req : (req && req.url) || "";
+
     const response = await originalFetch.apply(this, args);
     try {
-      const url = typeof args[0] === "string" ? args[0] : (args[0] && args[0].url) || "";
-      if (
-        url.includes("/p-api/inbound/ReceiveByScan") ||
-        url.includes("/MicroFFTransferApi/TransferByBarcodeArticle") ||
-        url.includes("/p-api/wms-selector/MicroFFTransferApi/TransferPackingArticle")
-      ) {
-        response.clone().json().then(data => handleResponse(url, data)).catch(() => {});
+      if (response.ok && method === "POST") {
+        response.clone().json().then(data => handleResponse(url, method, data)).catch(() => {});
       }
     } catch (e) {}
     return response;
   };
 
-  // Перехват XHR
+  const originalOpen = XMLHttpRequest.prototype.open;
   const originalSend = XMLHttpRequest.prototype.send;
+
+  XMLHttpRequest.prototype.open = function(method, url, ...rest) {
+    this.__spMethod = (method || "GET").toUpperCase();
+    this.__spUrl = url || "";
+    return originalOpen.apply(this, [method, url, ...rest]);
+  };
+
   function readJson(xhr) {
     if (xhr.responseType === "json") return xhr.response;
     if (xhr.responseType === "" || xhr.responseType === "text") {
@@ -74,7 +204,9 @@
   XMLHttpRequest.prototype.send = function(...args) {
     this.addEventListener("load", function() {
       try {
-        handleResponse(this.responseURL || "", readJson(this));
+        if (this.status >= 200 && this.status < 300 && this.__spMethod === "POST") {
+          handleResponse(this.responseURL || this.__spUrl || "", this.__spMethod, readJson(this));
+        }
       } catch (e) {}
     });
     return originalSend.apply(this, args);
