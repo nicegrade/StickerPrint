@@ -129,7 +129,7 @@ document.addEventListener("DOMContentLoaded", () => {
       btnUpdateInstall.disabled = true;
       progressBar.className = "progress-bar active";
       progressFill.style.width = "100%";
-      showStatus("Запуск установщика — подтвердите окно Windows (UAC)", "success", 0);
+      showStatus("Установка обновления...", "info", 0);
       return true;
     }
 
