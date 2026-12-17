@@ -8,6 +8,7 @@ const UPDATE_STATUS_URL = "http://127.0.0.1:3000/api/update/status";
 const GITHUB_LATEST_API = "https://api.github.com/repos/nicegrade/StickerPrint/releases/latest";
 
 const RANGE_STATE_KEY = "rangePrintState";
+const UPDATE_IN_PROGRESS_KEY = "updateInProgress";
 const RANGE_DELAY_MS = 350;
 const WATCHDOG_ALARM = "rangePrintWatchdog";
 const UPDATE_ALARM = "checkUpdatesDaily";
@@ -23,11 +24,20 @@ let updateWatchTimer = null;
 let updateWatchStartedAt = 0;
 let updateSawLaunching = false;
 
-chrome.storage.local.get(["lastPrintedCell", "pendingLearning", "pendingUpdate", "learningMode"], (res) => {
-  if (res.lastPrintedCell) cachedLastCell = res.lastPrintedCell;
-  updateBadge(res.pendingLearning, res.pendingUpdate, res.learningMode);
-  ensureUpdateAlarm();
-});
+chrome.storage.local.get(
+  ["lastPrintedCell", "pendingLearning", "pendingUpdate", "learningMode", UPDATE_IN_PROGRESS_KEY],
+  (res) => {
+    if (res.lastPrintedCell) cachedLastCell = res.lastPrintedCell;
+    updateBadge(res.pendingLearning, res.pendingUpdate, res.learningMode);
+    ensureUpdateAlarm();
+    const inProgress = res[UPDATE_IN_PROGRESS_KEY];
+    if (inProgress && Date.now() - inProgress.startedAt < UPDATE_WATCH_TIMEOUT_MS) {
+      startUpdateWatcher();
+    } else if (inProgress) {
+      clearUpdateInProgress();
+    }
+  }
+);
 
 chrome.runtime.onInstalled.addListener(() => {
   ensureUpdateAlarm();
@@ -174,6 +184,10 @@ async function dismissUpdateNotice() {
   syncBadgeFromStorage();
 }
 
+function clearUpdateInProgress() {
+  return chrome.storage.local.remove(UPDATE_IN_PROGRESS_KEY);
+}
+
 function stopUpdateWatcher() {
   if (updateWatchTimer) {
     clearInterval(updateWatchTimer);
@@ -186,6 +200,7 @@ function stopUpdateWatcher() {
 async function checkUpdateProgressOnce() {
   if (Date.now() - updateWatchStartedAt > UPDATE_WATCH_TIMEOUT_MS) {
     stopUpdateWatcher();
+    await clearUpdateInProgress();
     return;
   }
 
@@ -210,18 +225,22 @@ async function checkUpdateProgressOnce() {
 
     if (state === "error") {
       stopUpdateWatcher();
+      await clearUpdateInProgress();
       return;
     }
 
     if (state === "idle" && updateSawLaunching) {
       stopUpdateWatcher();
-      await chrome.storage.local.remove("pendingUpdate");
+      await chrome.storage.local.remove(["pendingUpdate", UPDATE_IN_PROGRESS_KEY]);
       setTimeout(() => {
         chrome.runtime.reload();
       }, RELOAD_DELAY_MS);
     }
   } catch {
     clearTimeout(timer);
+    if (updateWatchStartedAt > 0) {
+      updateSawLaunching = true;
+    }
   }
 }
 
@@ -247,6 +266,9 @@ async function installUpdateViaServer() {
     if (!resp.ok || (data.status !== "success" && data.status !== "started")) {
       return { ok: false, error: data.message || `Ошибка сервера (${resp.status})` };
     }
+    await chrome.storage.local.set({
+      [UPDATE_IN_PROGRESS_KEY]: { startedAt: Date.now() }
+    });
     startUpdateWatcher();
     return { ok: true, status: data.status, message: data.message || "Загружаем обновление..." };
   } catch {

@@ -8,6 +8,8 @@ DefaultGroupName=StickerPrint
 OutputBaseFilename=StickerPrint_Setup
 Compression=lzma2
 SolidCompression=yes
+AlwaysRestart=no
+RestartIfNeededByRun=no
 
 ; ---- Архитектура и права администратора ----
 ArchitecturesAllowed=x64compatible
@@ -29,7 +31,7 @@ Source: "server\dist\server.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "extension\*"; DestDir: "{app}\extension"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; ---- Visual C++ Redistributable (x64) ----
-Source: "VC_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
+Source: "VC_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall; Check: VCRedistNeedsInstall
 
 [Icons]
 ; ---- Ярлык для запуска сервера (меню Пуск) ----
@@ -46,8 +48,8 @@ Name: "{group}\Удалить StickerPrint"; Filename: "{uninstallexe}"
 Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "StickerPrintServer"; ValueData: """{app}\server.exe"""; Flags: uninsdeletevalue
 
 [Run]
-; ---- Установка Visual C++ в тихом режиме ----
-Filename: "{tmp}\VC_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "Установка Visual C++ Redistributable..."; Flags: waituntilterminated
+; ---- Установка Visual C++ в тихом режиме (только если не установлен) ----
+Filename: "{tmp}\VC_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "Установка Visual C++ Redistributable..."; Flags: waituntilterminated; Check: VCRedistNeedsInstall
 
 ; ---- Запуск сервера после установки (включая тихое обновление) ----
 Filename: "{app}\server.exe"; WorkingDir: "{app}"; Description: "Запустить StickerPrint Server"; Flags: nowait
@@ -61,6 +63,27 @@ Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM server.exe"; Flags: runhidde
 ; Name: "desktopicon"; Description: "Создать ярлык на рабочем столе"; GroupDescription: "Дополнительные задачи:"
 
 [Code]
+function VCRedistNeedsInstall(): Boolean;
+var
+  Installed: Cardinal;
+  Minor: Cardinal;
+begin
+  Result := True;
+  if RegQueryDWordValue(HKLM, 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64', 'Installed', Installed) then
+  begin
+    if Installed = 1 then
+    begin
+      if RegQueryDWordValue(HKLM, 'SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64', 'Minor', Minor) then
+      begin
+        if Minor >= 38 then
+          Result := False;
+      end
+      else
+        Result := False;
+    end;
+  end;
+end;
+
 procedure StopRunningServer();
 var
   ResultCode: Integer;
@@ -73,4 +96,9 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   StopRunningServer();
   Result := '';
+end;
+
+function NeedRestart(): Boolean;
+begin
+  Result := False;
 end;

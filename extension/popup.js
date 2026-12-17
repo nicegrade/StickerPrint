@@ -24,6 +24,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const checkUpdateBtn   = document.getElementById("checkUpdateBtn");
 
   const UPDATE_STATUS_URL = "http://127.0.0.1:3000/api/update/status";
+  const UPDATE_IN_PROGRESS_KEY = "updateInProgress";
+  const UPDATE_MAX_AGE_MS = 180000;
   const RELOAD_DELAY_MS = 2000;
 
   let statusTimeout = null;
@@ -37,6 +39,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let updatePollTimer = null;
   let updateProgressActive = false;
   let updateSawLaunching = false;
+  let storedUpdateInProgress = false;
   let isInitialStatusCheck = true;
 
   function showStatus(message, type = "info", duration = 5000) {
@@ -76,11 +79,12 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function renderUpdateStatus(data, silentError = false) {
     if (!data || !data.state || data.state === "idle") {
-      if (updateSawLaunching) {
+      if (updateSawLaunching || storedUpdateInProgress) {
         updateSawLaunching = false;
+        storedUpdateInProgress = false;
         stopUpdatePolling(true);
         showStatus("Установка завершена — перезапускаем расширение...", "success", 0);
-        chrome.storage.local.remove("pendingUpdate", () => {
+        chrome.storage.local.remove(["pendingUpdate", UPDATE_IN_PROGRESS_KEY], () => {
           setTimeout(() => {
             chrome.runtime.reload();
           }, RELOAD_DELAY_MS);
@@ -135,7 +139,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
     if (data.state === "error") {
       updateSawLaunching = false;
+      storedUpdateInProgress = false;
       btnUpdateInstall.disabled = false;
+      chrome.storage.local.remove(UPDATE_IN_PROGRESS_KEY);
       stopUpdatePolling(true);
       if (!silentError) {
         showStatus("⚠️ " + (data.error || "Ошибка загрузки обновления"), "warning", 7000);
@@ -168,6 +174,15 @@ document.addEventListener("DOMContentLoaded", () => {
       return shouldContinue;
     } catch {
       clearTimeout(timer);
+      if (storedUpdateInProgress || updateSawLaunching) {
+        updateSawLaunching = true;
+        updateProgressActive = true;
+        btnUpdateInstall.disabled = true;
+        progressBar.className = "progress-bar active";
+        progressFill.style.width = "100%";
+        showStatus("Перезапуск сервера и установка обновления...", "info", 0);
+        return true;
+      }
       return false;
     }
   }
@@ -242,7 +257,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function loadStorageState() {
     chrome.storage.local.get(
-      ["lastPrintedCell", "pendingLearning", "learnedRules", "pendingUpdate", "learningMode"],
+      ["lastPrintedCell", "pendingLearning", "learnedRules", "pendingUpdate", "learningMode", UPDATE_IN_PROGRESS_KEY],
       (res) => {
         if (res.lastPrintedCell) {
           lastCell.textContent = res.lastPrintedCell;
@@ -255,13 +270,26 @@ document.addEventListener("DOMContentLoaded", () => {
         renderLearningModeButton(res.learningMode);
         renderUpdateCard(res.pendingUpdate);
 
+        const inProgress = res[UPDATE_IN_PROGRESS_KEY];
+        if (inProgress && Date.now() - inProgress.startedAt < UPDATE_MAX_AGE_MS) {
+          storedUpdateInProgress = true;
+          updateProgressActive = true;
+          btnUpdateInstall.disabled = true;
+          progressBar.className = "progress-bar active";
+          progressFill.style.width = "100%";
+          showStatus("Идёт установка обновления...", "info", 0);
+          startUpdatePolling(true);
+        } else if (inProgress) {
+          chrome.storage.local.remove(UPDATE_IN_PROGRESS_KEY);
+        }
+
         if (res.pendingLearning && Array.isArray(res.pendingLearning.candidates) && res.pendingLearning.candidates.length > 0) {
           pendingData = res.pendingLearning;
           candidateIndex = 0;
           renderCandidate();
         } else {
           learningCard.classList.remove("active");
-          if (res.learningMode) {
+          if (res.learningMode && !storedUpdateInProgress) {
             showStatus("Режим обучения активен — отсканируйте или примите товар в Ozon", "info", 0);
           }
         }
@@ -328,15 +356,18 @@ document.addEventListener("DOMContentLoaded", () => {
   btnUpdateInstall.addEventListener("click", () => {
     btnUpdateInstall.disabled = true;
     updateSawLaunching = false;
+    storedUpdateInProgress = true;
     showStatus("Запуск загрузки обновления...", "info", 0);
     chrome.runtime.sendMessage({ action: "installUpdate" }, (res) => {
       if (res && res.ok) {
         startUpdatePolling(true);
       } else if (pendingUpdateData && pendingUpdateData.htmlUrl) {
+        storedUpdateInProgress = false;
         btnUpdateInstall.disabled = false;
         showStatus((res && res.error ? res.error + ". " : "") + "Открываем страницу релиза...", "warning", 6000);
         chrome.tabs.create({ url: pendingUpdateData.htmlUrl });
       } else {
+        storedUpdateInProgress = false;
         btnUpdateInstall.disabled = false;
         showStatus((res && res.error) || "Не удалось запустить обновление", "warning", 6000);
       }
@@ -392,7 +423,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const MAX_CELLS = 1000;
   function parseCellRange(text) {
     const cells = [];
-    const normalized = text.replace(/[\u2010-\u2015\u2212]/g, "-");
+    const normalized = text.replace(/[‐-―−]/g, "-");
     const parts = normalized.split(",").map((p) => p.trim()).filter(Boolean);
 
     for (const part of parts) {
