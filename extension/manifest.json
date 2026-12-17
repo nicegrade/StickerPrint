@@ -5,10 +5,11 @@
   "description": "Автопечать ячеек Turbo-PVZ с ручным обучением",
   "permissions": [
     "storage",
-    "alarms"
+    "alarms",
+    "scripting"
   ],
   "host_permissions": [
-    "https://*.ozon.ru/*",
+    "https://turbo-pvz.ozon.ru/*",
     "http://127.0.0.1:3000/*",
     "https://api.github.com/*"
   ],
@@ -18,7 +19,7 @@
   "content_scripts": [
     {
       "matches": [
-        "https://*.ozon.ru/*"
+        "https://turbo-pvz.ozon.ru/*"
       ],
       "js": [
         "page-hook.js"
@@ -28,7 +29,7 @@
     },
     {
       "matches": [
-        "https://*.ozon.ru/*"
+        "https://turbo-pvz.ozon.ru/*"
       ],
       "js": [
         "content.js"
@@ -42,7 +43,7 @@
         "alert.wav"
       ],
       "matches": [
-        "https://*.ozon.ru/*"
+        "https://turbo-pvz.ozon.ru/*"
       ]
     }
   ],

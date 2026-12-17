@@ -26,7 +26,6 @@ document.addEventListener("DOMContentLoaded", () => {
   const UPDATE_STATUS_URL = "http://127.0.0.1:3000/api/update/status";
   const UPDATE_IN_PROGRESS_KEY = "updateInProgress";
   const UPDATE_MAX_AGE_MS = 180000;
-  const RELOAD_DELAY_MS = 2000;
 
   let statusTimeout = null;
   let resetConfirmTimeout = null;
@@ -84,11 +83,6 @@ document.addEventListener("DOMContentLoaded", () => {
         storedUpdateInProgress = false;
         stopUpdatePolling(true);
         showStatus("Установка завершена — перезапускаем расширение...", "success", 0);
-        chrome.storage.local.remove(["pendingUpdate", UPDATE_IN_PROGRESS_KEY], () => {
-          setTimeout(() => {
-            chrome.runtime.reload();
-          }, RELOAD_DELAY_MS);
-        });
         return false;
       }
       btnUpdateInstall.disabled = false;
@@ -141,7 +135,6 @@ document.addEventListener("DOMContentLoaded", () => {
       updateSawLaunching = false;
       storedUpdateInProgress = false;
       btnUpdateInstall.disabled = false;
-      chrome.storage.local.remove(UPDATE_IN_PROGRESS_KEY);
       stopUpdatePolling(true);
       if (!silentError) {
         showStatus("⚠️ " + (data.error || "Ошибка загрузки обновления"), "warning", 7000);
@@ -279,8 +272,6 @@ document.addEventListener("DOMContentLoaded", () => {
           progressFill.style.width = "100%";
           showStatus("Идёт установка обновления...", "info", 0);
           startUpdatePolling(true);
-        } else if (inProgress) {
-          chrome.storage.local.remove(UPDATE_IN_PROGRESS_KEY);
         }
 
         if (res.pendingLearning && Array.isArray(res.pendingLearning.candidates) && res.pendingLearning.candidates.length > 0) {

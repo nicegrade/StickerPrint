@@ -6,6 +6,7 @@ const PRINT_SERVER = "http://127.0.0.1:3000/print";
 const UPDATE_SERVER = "http://127.0.0.1:3000/api/update";
 const UPDATE_STATUS_URL = "http://127.0.0.1:3000/api/update/status";
 const GITHUB_LATEST_API = "https://api.github.com/repos/nicegrade/StickerPrint/releases/latest";
+const PVZ_TAB_URL_PATTERN = "https://turbo-pvz.ozon.ru/*";
 
 const RANGE_STATE_KEY = "rangePrintState";
 const UPDATE_IN_PROGRESS_KEY = "updateInProgress";
@@ -39,9 +40,23 @@ chrome.storage.local.get(
   }
 );
 
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener(async (details) => {
   ensureUpdateAlarm();
   checkForUpdates(false);
+
+  if (details && details.reason === "update") {
+    try {
+      const tabs = await chrome.tabs.query({ url: PVZ_TAB_URL_PATTERN });
+      for (const tab of tabs) {
+        if (tab.id) {
+          chrome.scripting.executeScript({
+            target: { tabId: tab.id },
+            files: ["content.js"]
+          }).catch(() => {});
+        }
+      }
+    } catch {}
+  }
 });
 
 chrome.runtime.onStartup.addListener(() => {
