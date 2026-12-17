@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8">
-  <title>StickerPrint v6.0</title>
+  <title>StickerPrint v6.1</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -143,6 +143,10 @@
       background: #c93c37;
       color: #ffffff;
     }
+    .btn.learning-active {
+      background: #2ea043;
+      color: #ffffff;
+    }
     .progress-bar {
       display: none;
       width: 100%;
@@ -202,24 +206,24 @@
     }
     .footer-actions {
       display: flex;
-      gap: 8px;
+      gap: 6px;
     }
     .footer-actions .btn {
-      font-size: 12px;
-      padding: 8px 8px;
+      font-size: 11.5px;
+      padding: 8px 6px;
     }
   </style>
 </head>
 <body>
   <div class="header">
-    <div class="title">StickerPrint v6.0</div>
+    <div class="title">StickerPrint v6.1</div>
     <div id="serverBadge" class="pill"><span id="serverStatus">проверка...</span></div>
   </div>
 
   <div id="updateCard" class="card update">
     <div class="card-title">Доступно обновление</div>
     <div id="updateVersion" class="candidate-value">—</div>
-    <div id="updateHint" class="candidate-path">После установки нажмите ↻ на странице расширений и F5 в Turbo-PVZ.</div>
+    <div id="updateHint" class="candidate-path">После установки расширение перезапустится само — останется только нажать F5 в Turbo-PVZ.</div>
     <div class="btn-row">
       <button id="btnUpdateInstall" class="btn primary" type="button">Обновить</button>
       <button id="btnUpdateDismiss" class="btn secondary" type="button">Позже</button>
@@ -257,8 +261,19 @@
       <strong id="lastCell">—</strong>
     </div>
     <div class="footer-actions">
-      <button id="resetRulesBtn" class="btn secondary" type="button" title="Удалить сохранённые маршруты и чёрный список">Сброс правил (0/3)</button>
-      <button id="checkUpdateBtn" class="btn secondary" type="button">Проверить обновления</button>
+      <button
+        id="learnModeBtn"
+        class="btn secondary"
+        type="button"
+        title="Нажмите, если этикетки перестали печататься после обновления сайта Ozon или нужно добавить печать для нового действия (например, ручной приёмки). После нажатия отсканируйте или примите товар на странице."
+      >Обучить печати</button>
+      <button
+        id="resetRulesBtn"
+        class="btn secondary"
+        type="button"
+        title="Удалить сохранённые правила, если сайт снова обновился и нужно настроить печать заново"
+      >Сброс (0/3)</button>
+      <button id="checkUpdateBtn" class="btn secondary" type="button">Обновления</button>
     </div>
   </div>
 

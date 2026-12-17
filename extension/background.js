@@ -1,9 +1,10 @@
 // ============================================================
-// background.js - Service Worker (v6.0)
+// background.js - Service Worker (v6.1)
 // ============================================================
 
 const PRINT_SERVER = "http://127.0.0.1:3000/print";
 const UPDATE_SERVER = "http://127.0.0.1:3000/api/update";
+const UPDATE_STATUS_URL = "http://127.0.0.1:3000/api/update/status";
 const GITHUB_LATEST_API = "https://api.github.com/repos/nicegrade/StickerPrint/releases/latest";
 
 const RANGE_STATE_KEY = "rangePrintState";
@@ -11,14 +12,20 @@ const RANGE_DELAY_MS = 350;
 const WATCHDOG_ALARM = "rangePrintWatchdog";
 const UPDATE_ALARM = "checkUpdatesDaily";
 const UPDATE_INTERVAL_MINUTES = 1440;
+const UPDATE_WATCH_TIMEOUT_MS = 180000;
+const RELOAD_DELAY_MS = 2000;
 
 let cachedLastCell = null;
 let autoPrintQueue = [];
 let isProcessingAutoQueue = false;
 
-chrome.storage.local.get(["lastPrintedCell", "pendingLearning", "pendingUpdate"], (res) => {
+let updateWatchTimer = null;
+let updateWatchStartedAt = 0;
+let updateSawLaunching = false;
+
+chrome.storage.local.get(["lastPrintedCell", "pendingLearning", "pendingUpdate", "learningMode"], (res) => {
   if (res.lastPrintedCell) cachedLastCell = res.lastPrintedCell;
-  updateBadge(res.pendingLearning, res.pendingUpdate);
+  updateBadge(res.pendingLearning, res.pendingUpdate, res.learningMode);
   ensureUpdateAlarm();
 });
 
@@ -54,18 +61,21 @@ function hasActiveUpdate(pendingUpdate) {
   return Boolean(pendingUpdate && pendingUpdate.available && !pendingUpdate.dismissed);
 }
 
-function updateBadge(pendingLearning, pendingUpdate) {
+function updateBadge(pendingLearning, pendingUpdate, learningMode = false) {
   if (hasActiveLearning(pendingLearning) || hasActiveUpdate(pendingUpdate)) {
     chrome.action.setBadgeText({ text: "!" });
     chrome.action.setBadgeBackgroundColor({ color: "#D93025" });
+  } else if (learningMode) {
+    chrome.action.setBadgeText({ text: "ON" });
+    chrome.action.setBadgeBackgroundColor({ color: "#2EA043" });
   } else {
     chrome.action.setBadgeText({ text: "" });
   }
 }
 
 function syncBadgeFromStorage() {
-  chrome.storage.local.get(["pendingLearning", "pendingUpdate"], (res) => {
-    updateBadge(res.pendingLearning, res.pendingUpdate);
+  chrome.storage.local.get(["pendingLearning", "pendingUpdate", "learningMode"], (res) => {
+    updateBadge(res.pendingLearning, res.pendingUpdate, res.learningMode);
   });
 }
 
@@ -164,6 +174,63 @@ async function dismissUpdateNotice() {
   syncBadgeFromStorage();
 }
 
+function stopUpdateWatcher() {
+  if (updateWatchTimer) {
+    clearInterval(updateWatchTimer);
+    updateWatchTimer = null;
+  }
+  updateWatchStartedAt = 0;
+  updateSawLaunching = false;
+}
+
+async function checkUpdateProgressOnce() {
+  if (Date.now() - updateWatchStartedAt > UPDATE_WATCH_TIMEOUT_MS) {
+    stopUpdateWatcher();
+    return;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1500);
+  try {
+    const resp = await fetch(UPDATE_STATUS_URL, {
+      method: "GET",
+      cache: "no-store",
+      signal: controller.signal
+    });
+    clearTimeout(timer);
+    if (!resp.ok) return;
+
+    const data = await resp.json();
+    const state = data && data.state;
+
+    if (state === "launching") {
+      updateSawLaunching = true;
+      return;
+    }
+
+    if (state === "error") {
+      stopUpdateWatcher();
+      return;
+    }
+
+    if (state === "idle" && updateSawLaunching) {
+      stopUpdateWatcher();
+      await chrome.storage.local.remove("pendingUpdate");
+      setTimeout(() => {
+        chrome.runtime.reload();
+      }, RELOAD_DELAY_MS);
+    }
+  } catch {
+    clearTimeout(timer);
+  }
+}
+
+function startUpdateWatcher() {
+  stopUpdateWatcher();
+  updateWatchStartedAt = Date.now();
+  updateWatchTimer = setInterval(checkUpdateProgressOnce, 1500);
+}
+
 async function installUpdateViaServer() {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 5000);
@@ -180,11 +247,24 @@ async function installUpdateViaServer() {
     if (!resp.ok || (data.status !== "success" && data.status !== "started")) {
       return { ok: false, error: data.message || `Ошибка сервера (${resp.status})` };
     }
+    startUpdateWatcher();
     return { ok: true, status: data.status, message: data.message || "Загружаем обновление..." };
   } catch {
     clearTimeout(timeoutId);
     return { ok: false, error: "Сервер печати недоступен" };
   }
+}
+
+async function setLearningMode(enabled) {
+  const active = Boolean(enabled);
+  if (active) {
+    await chrome.storage.local.set({ learningMode: true, ignoredUrlPatterns: [] });
+  } else {
+    await chrome.storage.local.set({ learningMode: false, ignoredUrlPatterns: [] });
+    await chrome.storage.local.remove("pendingLearning");
+  }
+  syncBadgeFromStorage();
+  return active;
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -194,6 +274,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     case "printCell":
       enqueueAutoPrint(message.cellNumber);
       return;
+
+    case "setLearningMode":
+      setLearningMode(message.enabled).then((enabled) => sendResponse({ ok: true, enabled }));
+      return true;
 
     case "learningCandidates":
       handleLearningCandidates(message);
@@ -211,8 +295,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     case "resetLearnedRules":
       chrome.storage.local.remove(["learnedRules", "ignoredUrlPatterns", "pendingLearning"], () => {
-        syncBadgeFromStorage();
-        sendResponse({ ok: true });
+        chrome.storage.local.set({ learningMode: false }, () => {
+          syncBadgeFromStorage();
+          sendResponse({ ok: true });
+        });
       });
       return true;
 
@@ -292,12 +378,14 @@ async function processAutoQueue() {
 }
 
 // ============================================================
-// Логика самообучения (Human-in-the-Loop) + Чёрный список
+// Логика ручного обучения (Human-in-the-Loop)
 // ============================================================
 function handleLearningCandidates(payload) {
   if (!payload.candidates || payload.candidates.length === 0) return;
 
-  chrome.storage.local.get(["pendingLearning", "ignoredUrlPatterns", "pendingUpdate"], (res) => {
+  chrome.storage.local.get(["learningMode", "pendingLearning", "ignoredUrlPatterns", "pendingUpdate"], (res) => {
+    if (!res.learningMode) return;
+
     const ignored = Array.isArray(res.ignoredUrlPatterns) ? res.ignoredUrlPatterns : [];
     if (payload.urlPattern && ignored.includes(payload.urlPattern)) return;
 
@@ -317,7 +405,7 @@ function handleLearningCandidates(payload) {
     };
 
     chrome.storage.local.set({ pendingLearning: pending }, () => {
-      updateBadge(pending, res.pendingUpdate);
+      updateBadge(pending, res.pendingUpdate, res.learningMode);
     });
   });
 }
@@ -337,11 +425,8 @@ async function dismissAndIgnorePattern(urlPattern) {
 }
 
 async function confirmLearningRule(urlPattern, jsonPath, cellNumber) {
-  const res = await chrome.storage.local.get(["learnedRules", "ignoredUrlPatterns"]);
+  const res = await chrome.storage.local.get(["learnedRules"]);
   let rules = Array.isArray(res.learnedRules) ? res.learnedRules : [];
-  let ignored = Array.isArray(res.ignoredUrlPatterns) ? res.ignoredUrlPatterns : [];
-
-  ignored = ignored.filter((p) => p !== urlPattern);
 
   rules = rules.filter((r) => !(r.urlPattern === urlPattern && JSON.stringify(r.jsonPath) === JSON.stringify(jsonPath)));
   rules.unshift({
@@ -351,7 +436,11 @@ async function confirmLearningRule(urlPattern, jsonPath, cellNumber) {
   });
   if (rules.length > 3) rules = rules.slice(0, 3);
 
-  await chrome.storage.local.set({ learnedRules: rules, ignoredUrlPatterns: ignored });
+  await chrome.storage.local.set({
+    learnedRules: rules,
+    ignoredUrlPatterns: [],
+    learningMode: false
+  });
   await chrome.storage.local.remove("pendingLearning");
   syncBadgeFromStorage();
 

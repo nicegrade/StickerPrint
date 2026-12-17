@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "StickerPrint",
-  "version": "6.0",
-  "description": "Самообучающаяся автопечать ячеек Turbo-PVZ",
+  "version": "6.1",
+  "description": "Автопечать ячеек Turbo-PVZ с ручным обучением",
   "permissions": [
     "storage",
     "alarms"

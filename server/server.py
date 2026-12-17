@@ -1,5 +1,5 @@
 # ================================================================
-# server.py - Сервер печати для StickerPrint (v2.0)
+# server.py - Сервер печати для StickerPrint (v2.1)
 # Быстрая фоновая FIFO-очередь печати, веб-настройки и автообновление
 # ================================================================
 
@@ -26,7 +26,7 @@ from PIL import Image, ImageDraw
 # КОНСТАНТЫ
 # ================================================================
 
-SERVER_VERSION = "v2.0"
+SERVER_VERSION = "v2.1"
 GITHUB_LATEST_API = "https://api.github.com/repos/nicegrade/StickerPrint/releases/latest"
 SETUP_ASSET_NAME = "StickerPrint_Setup.exe"
 
@@ -350,6 +350,7 @@ def download_and_run_installer(asset):
         creationflags = (
             getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+            | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
         )
         proc = subprocess.Popen(
             [target_path, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],

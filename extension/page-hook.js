@@ -4,6 +4,7 @@
 
   let learnedRules = [];
   let ignoredPatterns = [];
+  let learningMode = false;
 
   function sendToContent(type, payload) {
     window.postMessage({
@@ -18,12 +19,12 @@
     sendToContent("PRINT_CELL", { cellNumber: String(cellNumber).trim() });
   }
 
-  // Получаем обученные и отклонённые правила от content.js
   window.addEventListener("message", (event) => {
     if (event.source !== window || !event.data) return;
     if (event.data.source === "StickerPrint_Config" && event.data.type === "RULES_UPDATED") {
       learnedRules = Array.isArray(event.data.rules) ? event.data.rules : [];
       ignoredPatterns = Array.isArray(event.data.ignored) ? event.data.ignored : [];
+      learningMode = Boolean(event.data.learningMode);
     }
   });
   sendToContent("REQUEST_RULES", {});
@@ -63,7 +64,7 @@
     return results;
   }
 
-  const TARGET_URL_HINTS = ["/p-api/", "/inbound/", "/wms", "/scan", "/receive"];
+  const MEDIA_AND_NOISE_RE = /\.(?:wav|mp3|ogg|jpg|jpeg|png|webp|gif|svg|ico|woff2?|ttf|css|js)(?:\?|$)/i;
   const PRIORITY_KEYS = new Set(["address", "positionaddress", "celladdress", "cell", "position"]);
   const SECONDARY_KEYS = new Set(["soundcode", "zone", "shelf"]);
   const KNOWN_STATUSES = new Set(["возвратный поток", "засыл"]);
@@ -125,38 +126,48 @@
     return Array.from(foundMap.values()).sort((a, b) => b.score - a.score);
   }
 
+  function isRelevantPostUrl(url) {
+    if (!url || MEDIA_AND_NOISE_RE.test(url)) return false;
+    if (learningMode) {
+      return !url.includes("/tracker/");
+    }
+    if (url.includes("/p-api/inbound/Receive/ReceiveByScanV2")) return true;
+    if (learnedRules.length > 0) {
+      const pattern = normalizeUrlPattern(url);
+      return learnedRules.some((r) => r.urlPattern === pattern);
+    }
+    return false;
+  }
+
   function handleResponse(url, method, data) {
     if (!data || typeof data !== "object") return;
     if (String(method || "POST").toUpperCase() !== "POST") return;
 
     const urlPattern = normalizeUrlPattern(url);
 
-    // УРОВЕНЬ 1: Проверка обученных правил из storage
+    // УРОВЕНЬ 1: Проверка обученных пользователем правил
     for (const rule of learnedRules) {
       if (rule.urlPattern === urlPattern && Array.isArray(rule.jsonPath)) {
         const cells = extractByWildcardPath(data, rule.jsonPath);
         if (cells.length > 0) {
-          cells.forEach(c => sendCell(c));
+          cells.forEach((c) => sendCell(c));
           return;
         }
       }
     }
 
-    // УРОВЕНЬ 2: Базовый штатный маршрут (/p-api/inbound/ReceiveByScan)
-    if (url.includes("/p-api/inbound/ReceiveByScan")) {
+    // УРОВЕНЬ 2: Базовый штатный маршрут (/p-api/inbound/Receive/ReceiveByScanV2)
+    if (url.includes("/p-api/inbound/Receive/ReceiveByScanV2")) {
       const cells = extractByWildcardPath(data, ["article", "articles", "*", "article", "position", "address"]);
       if (cells.length > 0) {
-        cells.forEach(c => sendCell(c));
+        cells.forEach((c) => sendCell(c));
         return;
       }
     }
 
-    // УРОВЕНЬ 3: Режим поиска кандидатов
-    // Если пользователь ранее отклонил этот URL ("Нет, дальше" до конца) — молчим навсегда
+    // УРОВЕНЬ 3: Полное сканирование только при включённом пользователем режиме обучения
+    if (!learningMode) return;
     if (ignoredPatterns.includes(urlPattern)) return;
-
-    const isTargetEndpoint = TARGET_URL_HINTS.some(hint => url.includes(hint));
-    if (!isTargetEndpoint) return;
 
     const candidates = findCandidates(data);
     if (candidates.length > 0) {
@@ -177,8 +188,8 @@
 
     const response = await originalFetch.apply(this, args);
     try {
-      if (response.ok && method === "POST") {
-        response.clone().json().then(data => handleResponse(url, method, data)).catch(() => {});
+      if (response.ok && method === "POST" && isRelevantPostUrl(url)) {
+        response.clone().json().then((data) => handleResponse(url, method, data)).catch(() => {});
       }
     } catch (e) {}
     return response;
@@ -204,8 +215,9 @@
   XMLHttpRequest.prototype.send = function(...args) {
     this.addEventListener("load", function() {
       try {
-        if (this.status >= 200 && this.status < 300 && this.__spMethod === "POST") {
-          handleResponse(this.responseURL || this.__spUrl || "", this.__spMethod, readJson(this));
+        const finalUrl = this.responseURL || this.__spUrl || "";
+        if (this.status >= 200 && this.status < 300 && this.__spMethod === "POST" && isRelevantPostUrl(finalUrl)) {
+          handleResponse(finalUrl, this.__spMethod, readJson(this));
         }
       } catch (e) {}
     });

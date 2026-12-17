@@ -14,6 +14,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const candidatePath  = document.getElementById("candidatePath");
   const btnLearnYes    = document.getElementById("btnLearnYes");
   const btnLearnNo     = document.getElementById("btnLearnNo");
+  const learnModeBtn   = document.getElementById("learnModeBtn");
   const resetRulesBtn  = document.getElementById("resetRulesBtn");
 
   const updateCard       = document.getElementById("updateCard");
@@ -23,16 +24,20 @@ document.addEventListener("DOMContentLoaded", () => {
   const checkUpdateBtn   = document.getElementById("checkUpdateBtn");
 
   const UPDATE_STATUS_URL = "http://127.0.0.1:3000/api/update/status";
+  const RELOAD_DELAY_MS = 2000;
 
   let statusTimeout = null;
   let resetConfirmTimeout = null;
   let isConfirmingReset = false;
+  let isLearningMode = false;
   let savedRulesCount = 0;
   let pendingData = null;
   let pendingUpdateData = null;
   let candidateIndex = 0;
   let updatePollTimer = null;
   let updateProgressActive = false;
+  let updateSawLaunching = false;
+  let isInitialStatusCheck = true;
 
   function showStatus(message, type = "info", duration = 5000) {
     statusMsg.textContent = message;
@@ -69,8 +74,19 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  function renderUpdateStatus(data) {
+  function renderUpdateStatus(data, silentError = false) {
     if (!data || !data.state || data.state === "idle") {
+      if (updateSawLaunching) {
+        updateSawLaunching = false;
+        stopUpdatePolling(true);
+        showStatus("Установка завершена — перезапускаем расширение...", "success", 0);
+        chrome.storage.local.remove("pendingUpdate", () => {
+          setTimeout(() => {
+            chrome.runtime.reload();
+          }, RELOAD_DELAY_MS);
+        });
+        return false;
+      }
       btnUpdateInstall.disabled = false;
       stopUpdatePolling(true);
       return false;
@@ -108,6 +124,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     if (data.state === "launching") {
+      updateSawLaunching = true;
       updateProgressActive = true;
       btnUpdateInstall.disabled = true;
       progressBar.className = "progress-bar active";
@@ -117,9 +134,12 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
     if (data.state === "error") {
+      updateSawLaunching = false;
       btnUpdateInstall.disabled = false;
       stopUpdatePolling(true);
-      showStatus("⚠️ " + (data.error || "Ошибка загрузки обновления"), "warning", 7000);
+      if (!silentError) {
+        showStatus("⚠️ " + (data.error || "Ошибка загрузки обновления"), "warning", 7000);
+      }
       return false;
     }
 
@@ -127,6 +147,9 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   async function pollUpdateStatusOnce() {
+    const silent = isInitialStatusCheck;
+    isInitialStatusCheck = false;
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 1500);
     try {
@@ -138,7 +161,7 @@ document.addEventListener("DOMContentLoaded", () => {
       clearTimeout(timer);
       if (!resp.ok) return false;
       const data = await resp.json();
-      const shouldContinue = renderUpdateStatus(data);
+      const shouldContinue = renderUpdateStatus(data, silent);
       if (!shouldContinue) {
         stopUpdatePolling(false);
       }
@@ -149,7 +172,10 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  function startUpdatePolling() {
+  function startUpdatePolling(fromUserClick = false) {
+    if (fromUserClick) {
+      isInitialStatusCheck = false;
+    }
     if (updatePollTimer) return;
     pollUpdateStatusOnce().then((active) => {
       if (active && !updatePollTimer) {
@@ -160,6 +186,17 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  function renderLearningModeButton(enabled) {
+    isLearningMode = Boolean(enabled);
+    if (isLearningMode) {
+      learnModeBtn.classList.add("learning-active");
+      learnModeBtn.textContent = "Обучение: ВКЛ";
+    } else {
+      learnModeBtn.classList.remove("learning-active");
+      learnModeBtn.textContent = "Обучить печати";
+    }
+  }
+
   function resetConfirmState() {
     isConfirmingReset = false;
     if (resetConfirmTimeout) {
@@ -167,7 +204,7 @@ document.addEventListener("DOMContentLoaded", () => {
       resetConfirmTimeout = null;
     }
     resetRulesBtn.classList.remove("confirming");
-    resetRulesBtn.textContent = `Сброс правил (${savedRulesCount}/3)`;
+    resetRulesBtn.textContent = `Сброс (${savedRulesCount}/3)`;
   }
 
   async function checkServer() {
@@ -205,16 +242,17 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function loadStorageState() {
     chrome.storage.local.get(
-      ["lastPrintedCell", "pendingLearning", "learnedRules", "pendingUpdate"],
+      ["lastPrintedCell", "pendingLearning", "learnedRules", "pendingUpdate", "learningMode"],
       (res) => {
         if (res.lastPrintedCell) {
           lastCell.textContent = res.lastPrintedCell;
         }
         savedRulesCount = Array.isArray(res.learnedRules) ? res.learnedRules.length : 0;
         if (!isConfirmingReset) {
-          resetRulesBtn.textContent = `Сброс правил (${savedRulesCount}/3)`;
+          resetRulesBtn.textContent = `Сброс (${savedRulesCount}/3)`;
         }
 
+        renderLearningModeButton(res.learningMode);
         renderUpdateCard(res.pendingUpdate);
 
         if (res.pendingLearning && Array.isArray(res.pendingLearning.candidates) && res.pendingLearning.candidates.length > 0) {
@@ -223,6 +261,9 @@ document.addEventListener("DOMContentLoaded", () => {
           renderCandidate();
         } else {
           learningCard.classList.remove("active");
+          if (res.learningMode) {
+            showStatus("Режим обучения активен — отсканируйте или примите товар в Ozon", "info", 0);
+          }
         }
       }
     );
@@ -236,7 +277,7 @@ document.addEventListener("DOMContentLoaded", () => {
         urlPattern: pendingData ? pendingData.urlPattern : null
       });
       pendingData = null;
-      showStatus("Подходящих полей больше не найдено", "warning", 4000);
+      showStatus("Подходящих полей больше не найдено — повторите действие на странице", "warning", 5000);
       return;
     }
 
@@ -245,6 +286,21 @@ document.addEventListener("DOMContentLoaded", () => {
     candidateValue.textContent = cand.value;
     candidatePath.textContent = cand.jsonPath.join(" → ");
   }
+
+  learnModeBtn.addEventListener("click", () => {
+    const nextState = !isLearningMode;
+    chrome.runtime.sendMessage({ action: "setLearningMode", enabled: nextState }, (res) => {
+      const enabled = res ? res.enabled : nextState;
+      renderLearningModeButton(enabled);
+      if (enabled) {
+        showStatus("Режим обучения включён — выполните нужное действие на странице Ozon", "info", 0);
+      } else {
+        learningCard.classList.remove("active");
+        pendingData = null;
+        showStatus("Режим обучения выключен", "info", 3000);
+      }
+    });
+  });
 
   btnLearnYes.addEventListener("click", () => {
     if (!pendingData || !pendingData.candidates[candidateIndex]) return;
@@ -258,6 +314,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }, () => {
       learningCard.classList.remove("active");
       pendingData = null;
+      renderLearningModeButton(false);
       showStatus(`✅ Правило сохранено! Печатаем: ${cand.value}`, "success", 5000);
       loadStorageState();
     });
@@ -270,10 +327,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
   btnUpdateInstall.addEventListener("click", () => {
     btnUpdateInstall.disabled = true;
+    updateSawLaunching = false;
     showStatus("Запуск загрузки обновления...", "info", 0);
     chrome.runtime.sendMessage({ action: "installUpdate" }, (res) => {
       if (res && res.ok) {
-        startUpdatePolling();
+        startUpdatePolling(true);
       } else if (pendingUpdateData && pendingUpdateData.htmlUrl) {
         btnUpdateInstall.disabled = false;
         showStatus((res && res.error ? res.error + ". " : "") + "Открываем страницу релиза...", "warning", 6000);
@@ -297,7 +355,7 @@ document.addEventListener("DOMContentLoaded", () => {
     checkUpdateBtn.textContent = "Проверяем...";
     chrome.runtime.sendMessage({ action: "checkForUpdates" }, (res) => {
       checkUpdateBtn.disabled = false;
-      checkUpdateBtn.textContent = "Проверить обновления";
+      checkUpdateBtn.textContent = "Обновления";
       if (!res || !res.ok) {
         showStatus("⚠️ " + ((res && res.error) || "Ошибка проверки обновлений"), "warning", 5000);
         return;
@@ -325,6 +383,7 @@ document.addEventListener("DOMContentLoaded", () => {
     chrome.runtime.sendMessage({ action: "resetLearnedRules" }, () => {
       learningCard.classList.remove("active");
       pendingData = null;
+      renderLearningModeButton(false);
       showStatus("🗑️ Сохранённые правила сброшены", "info", 4000);
       loadStorageState();
     });
@@ -456,7 +515,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   checkServer();
   loadStorageState();
-  startUpdatePolling();
+  startUpdatePolling(false);
   setInterval(checkServer, 10000);
 
   chrome.runtime.sendMessage({ action: "getRangePrintState" }, (state) => {

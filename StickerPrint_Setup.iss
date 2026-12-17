@@ -1,7 +1,7 @@
 ﻿[Setup]
 ; ---- Основное ----
 AppName=StickerPrint
-AppVersion=6.0
+AppVersion=6.1
 AppPublisher=nicegrade
 DefaultDirName=C:\StickerPrint
 DefaultGroupName=StickerPrint
@@ -50,11 +50,11 @@ Root: HKLM; Subkey: "SOFTWARE\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "{tmp}\VC_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "Установка Visual C++ Redistributable..."; Flags: waituntilterminated
 
 ; ---- Запуск сервера после установки (включая тихое обновление) ----
-Filename: "{app}\server.exe"; WorkingDir: "{app}"; Description: "Запустить StickerPrint Server"; Flags: nowait postinstall
+Filename: "{app}\server.exe"; WorkingDir: "{app}"; Description: "Запустить StickerPrint Server"; Flags: nowait
 
 [UninstallRun]
 ; ---- Остановка сервера перед удалением ----
-Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM server.exe /T"; Flags: runhidden waituntilterminated; RunOnceId: "StopStickerPrintServer"
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM server.exe"; Flags: runhidden waituntilterminated; RunOnceId: "StopStickerPrintServer"
 
 [Tasks]
 ; ---- Опционально: ярлык на рабочем столе ----
@@ -65,7 +65,7 @@ procedure StopRunningServer();
 var
   ResultCode: Integer;
 begin
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM server.exe /T', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM server.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(500);
 end;
 

@@ -47,12 +47,13 @@ function playAlertSound() {
 }
 
 function pushConfigToPage() {
-  chrome.storage.local.get(["learnedRules", "ignoredUrlPatterns"], (res) => {
+  chrome.storage.local.get(["learnedRules", "ignoredUrlPatterns", "learningMode"], (res) => {
     window.postMessage({
       source: "StickerPrint_Config",
       type: "RULES_UPDATED",
       rules: res.learnedRules || [],
-      ignored: res.ignoredUrlPatterns || []
+      ignored: res.ignoredUrlPatterns || [],
+      learningMode: Boolean(res.learningMode)
     }, "*");
   });
 }
@@ -62,7 +63,7 @@ pushConfigToPage();
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local") {
-    if (changes.learnedRules || changes.ignoredUrlPatterns) {
+    if (changes.learnedRules || changes.ignoredUrlPatterns || changes.learningMode) {
       pushConfigToPage();
     }
     // Если появился новый кандидат на обучение (pendingLearning) — проигрываем alert.wav
