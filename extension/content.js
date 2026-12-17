@@ -2,6 +2,10 @@
 // content.js - Content Script (изолированный мир)
 // ============================================================
 
+if (typeof window.__SP_CLEANUP__ === "function") {
+  try { window.__SP_CLEANUP__(); } catch (e) {}
+}
+
 let alertAudio = null;
 let audioUnlocked = false;
 
@@ -47,6 +51,7 @@ function playAlertSound() {
 }
 
 function pushConfigToPage() {
+  if (typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) return;
   chrome.storage.local.get(["learnedRules", "ignoredUrlPatterns", "learningMode"], (res) => {
     window.postMessage({
       source: "StickerPrint_Config",
@@ -58,31 +63,26 @@ function pushConfigToPage() {
   });
 }
 
-// Передаём конфигурацию при загрузке и при любом изменении в storage
-pushConfigToPage();
+function onStorageChanged(changes, area) {
+  if (area !== "local") return;
 
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === "local") {
-    if (changes.learnedRules || changes.ignoredUrlPatterns || changes.learningMode) {
-      pushConfigToPage();
-    }
-    // Если появился новый кандидат на обучение (pendingLearning) — проигрываем alert.wav
-    if (changes.pendingLearning && changes.pendingLearning.newValue) {
-      playAlertSound();
-    }
-    // Если найдено активное обновление (available === true и не dismissed) — проигрываем alert.wav
-    if (
-      changes.pendingUpdate &&
-      changes.pendingUpdate.newValue &&
-      changes.pendingUpdate.newValue.available &&
-      !changes.pendingUpdate.newValue.dismissed
-    ) {
-      playAlertSound();
-    }
+  if (changes.learnedRules || changes.ignoredUrlPatterns || changes.learningMode) {
+    pushConfigToPage();
   }
-});
+  if (changes.pendingLearning && changes.pendingLearning.newValue) {
+    playAlertSound();
+  }
+  if (
+    changes.pendingUpdate &&
+    changes.pendingUpdate.newValue &&
+    changes.pendingUpdate.newValue.available &&
+    !changes.pendingUpdate.newValue.dismissed
+  ) {
+    playAlertSound();
+  }
+}
 
-window.addEventListener("message", (event) => {
+function onPageMessage(event) {
   if (event.source !== window || !event.data || event.data.source !== "StickerPrint") return;
 
   if (event.data.type === "REQUEST_RULES") {
@@ -90,8 +90,7 @@ window.addEventListener("message", (event) => {
     return;
   }
 
-  if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.sendMessage) {
-    console.warn("[StickerPrint] Контекст расширения обновлен. Обновите страницу (F5).");
+  if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.id || !chrome.runtime.sendMessage) {
     return;
   }
 
@@ -108,4 +107,19 @@ window.addEventListener("message", (event) => {
       candidates: event.data.candidates
     }).catch(() => {});
   }
-});
+}
+
+pushConfigToPage();
+chrome.storage.onChanged.addListener(onStorageChanged);
+window.addEventListener("message", onPageMessage);
+
+window.__SP_CLEANUP__ = () => {
+  window.removeEventListener("message", onPageMessage);
+  window.removeEventListener("pointerdown", unlockAudio);
+  window.removeEventListener("keydown", unlockAudio);
+  try {
+    if (chrome && chrome.storage && chrome.storage.onChanged) {
+      chrome.storage.onChanged.removeListener(onStorageChanged);
+    }
+  } catch (e) {}
+};
