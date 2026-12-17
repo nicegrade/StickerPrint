@@ -2,9 +2,7 @@
 // content.js - Content Script (изолированный мир)
 // ============================================================
 
-if (typeof window.__SP_CLEANUP__ === "function") {
-  try { window.__SP_CLEANUP__(); } catch (e) {}
-}
+window.__SP_CLEANUP__?.();
 
 let alertAudio = null;
 let audioUnlocked = false;
@@ -12,11 +10,10 @@ let audioUnlocked = false;
 function initAlertAudio() {
   if (alertAudio) return;
   try {
-    const soundUrl = chrome.runtime.getURL("alert.wav");
-    alertAudio = new Audio(soundUrl);
+    alertAudio = new Audio(chrome.runtime.getURL("alert.wav"));
     alertAudio.volume = 1.0;
     alertAudio.preload = "auto";
-  } catch (e) {}
+  } catch {}
 }
 
 function unlockAudio() {
@@ -47,56 +44,22 @@ function playAlertSound() {
   try {
     alertAudio.currentTime = 0;
     alertAudio.play().catch(() => {});
-  } catch (e) {}
+  } catch {}
 }
 
 function pushConfigToPage() {
   try {
-    if (
-      typeof chrome === "undefined" ||
-      !chrome.runtime ||
-      !chrome.runtime.id ||
-      !chrome.storage ||
-      !chrome.storage.local
-    ) {
-      return;
-    }
     chrome.storage.local.get(["learnedRules", "ignoredUrlPatterns", "learningMode"], (res) => {
-      try {
-        window.postMessage({
-          source: "StickerPrint_Config",
-          type: "RULES_UPDATED",
-          rules: res.learnedRules || [],
-          ignored: res.ignoredUrlPatterns || [],
-          learningMode: Boolean(res.learningMode)
-        }, "*");
-      } catch (e) {}
+      window.postMessage({
+        source: "StickerPrint_Config",
+        type: "RULES_UPDATED",
+        rules: res.learnedRules || [],
+        ignored: res.ignoredUrlPatterns || [],
+        learningMode: Boolean(res.learningMode)
+      }, "*");
     });
-  } catch (e) {
-    if (typeof window.__SP_CLEANUP__ === "function") {
-      try { window.__SP_CLEANUP__(); } catch {}
-    }
-  }
-}
-
-function safeSendMessage(payload) {
-  try {
-    if (
-      typeof chrome === "undefined" ||
-      !chrome.runtime ||
-      !chrome.runtime.id ||
-      !chrome.runtime.sendMessage
-    ) {
-      if (typeof window.__SP_CLEANUP__ === "function") {
-        try { window.__SP_CLEANUP__(); } catch {}
-      }
-      return;
-    }
-    chrome.runtime.sendMessage(payload).catch(() => {});
-  } catch (e) {
-    if (typeof window.__SP_CLEANUP__ === "function") {
-      try { window.__SP_CLEANUP__(); } catch {}
-    }
+  } catch {
+    window.__SP_CLEANUP__?.();
   }
 }
 
@@ -106,15 +69,10 @@ function onStorageChanged(changes, area) {
   if (changes.learnedRules || changes.ignoredUrlPatterns || changes.learningMode) {
     pushConfigToPage();
   }
-  if (changes.pendingLearning && changes.pendingLearning.newValue) {
+  if (changes.pendingLearning?.newValue) {
     playAlertSound();
   }
-  if (
-    changes.pendingUpdate &&
-    changes.pendingUpdate.newValue &&
-    changes.pendingUpdate.newValue.available &&
-    !changes.pendingUpdate.newValue.dismissed
-  ) {
+  if (changes.pendingUpdate?.newValue?.available && !changes.pendingUpdate.newValue.dismissed) {
     playAlertSound();
   }
 }
@@ -127,36 +85,35 @@ function onPageMessage(event) {
     return;
   }
 
-  if (event.data.type === "PRINT_CELL") {
-    safeSendMessage({
-      action: "printCell",
-      cellNumber: event.data.cellNumber
-    });
-  } else if (event.data.type === "LEARNING_CANDIDATES") {
-    safeSendMessage({
-      action: "learningCandidates",
-      url: event.data.url,
-      urlPattern: event.data.urlPattern,
-      candidates: event.data.candidates
-    });
+  try {
+    if (event.data.type === "PRINT_CELL") {
+      chrome.runtime.sendMessage(
+        { action: "printCell", cellNumber: event.data.cellNumber },
+        () => { void chrome.runtime.lastError; }
+      );
+    } else if (event.data.type === "LEARNING_CANDIDATES") {
+      chrome.runtime.sendMessage(
+        {
+          action: "learningCandidates",
+          url: event.data.url,
+          urlPattern: event.data.urlPattern,
+          candidates: event.data.candidates
+        },
+        () => { void chrome.runtime.lastError; }
+      );
+    }
+  } catch {
+    window.__SP_CLEANUP__?.();
   }
 }
 
 pushConfigToPage();
-try {
-  if (chrome && chrome.storage && chrome.storage.onChanged) {
-    chrome.storage.onChanged.addListener(onStorageChanged);
-  }
-} catch (e) {}
+try { chrome.storage.onChanged.addListener(onStorageChanged); } catch {}
 window.addEventListener("message", onPageMessage);
 
 window.__SP_CLEANUP__ = () => {
   window.removeEventListener("message", onPageMessage);
   window.removeEventListener("pointerdown", unlockAudio);
   window.removeEventListener("keydown", unlockAudio);
-  try {
-    if (chrome && chrome.storage && chrome.storage.onChanged) {
-      chrome.storage.onChanged.removeListener(onStorageChanged);
-    }
-  } catch (e) {}
+  try { chrome.storage.onChanged.removeListener(onStorageChanged); } catch {}
 };
