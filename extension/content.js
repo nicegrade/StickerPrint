@@ -51,16 +51,53 @@ function playAlertSound() {
 }
 
 function pushConfigToPage() {
-  if (typeof chrome === "undefined" || !chrome.storage || !chrome.storage.local) return;
-  chrome.storage.local.get(["learnedRules", "ignoredUrlPatterns", "learningMode"], (res) => {
-    window.postMessage({
-      source: "StickerPrint_Config",
-      type: "RULES_UPDATED",
-      rules: res.learnedRules || [],
-      ignored: res.ignoredUrlPatterns || [],
-      learningMode: Boolean(res.learningMode)
-    }, "*");
-  });
+  try {
+    if (
+      typeof chrome === "undefined" ||
+      !chrome.runtime ||
+      !chrome.runtime.id ||
+      !chrome.storage ||
+      !chrome.storage.local
+    ) {
+      return;
+    }
+    chrome.storage.local.get(["learnedRules", "ignoredUrlPatterns", "learningMode"], (res) => {
+      try {
+        window.postMessage({
+          source: "StickerPrint_Config",
+          type: "RULES_UPDATED",
+          rules: res.learnedRules || [],
+          ignored: res.ignoredUrlPatterns || [],
+          learningMode: Boolean(res.learningMode)
+        }, "*");
+      } catch (e) {}
+    });
+  } catch (e) {
+    if (typeof window.__SP_CLEANUP__ === "function") {
+      try { window.__SP_CLEANUP__(); } catch {}
+    }
+  }
+}
+
+function safeSendMessage(payload) {
+  try {
+    if (
+      typeof chrome === "undefined" ||
+      !chrome.runtime ||
+      !chrome.runtime.id ||
+      !chrome.runtime.sendMessage
+    ) {
+      if (typeof window.__SP_CLEANUP__ === "function") {
+        try { window.__SP_CLEANUP__(); } catch {}
+      }
+      return;
+    }
+    chrome.runtime.sendMessage(payload).catch(() => {});
+  } catch (e) {
+    if (typeof window.__SP_CLEANUP__ === "function") {
+      try { window.__SP_CLEANUP__(); } catch {}
+    }
+  }
 }
 
 function onStorageChanged(changes, area) {
@@ -90,27 +127,27 @@ function onPageMessage(event) {
     return;
   }
 
-  if (typeof chrome === "undefined" || !chrome.runtime || !chrome.runtime.id || !chrome.runtime.sendMessage) {
-    return;
-  }
-
   if (event.data.type === "PRINT_CELL") {
-    chrome.runtime.sendMessage({
+    safeSendMessage({
       action: "printCell",
       cellNumber: event.data.cellNumber
-    }).catch(() => {});
+    });
   } else if (event.data.type === "LEARNING_CANDIDATES") {
-    chrome.runtime.sendMessage({
+    safeSendMessage({
       action: "learningCandidates",
       url: event.data.url,
       urlPattern: event.data.urlPattern,
       candidates: event.data.candidates
-    }).catch(() => {});
+    });
   }
 }
 
 pushConfigToPage();
-chrome.storage.onChanged.addListener(onStorageChanged);
+try {
+  if (chrome && chrome.storage && chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener(onStorageChanged);
+  }
+} catch (e) {}
 window.addEventListener("message", onPageMessage);
 
 window.__SP_CLEANUP__ = () => {
